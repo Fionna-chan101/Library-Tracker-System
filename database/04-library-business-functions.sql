@@ -1,0 +1,1179 @@
+-- =====================================================================
+-- Library Tracker System — 04: Business functions (called from the app with supabase.rpc)
+-- Each function re-checks the user's role and the library rules, so they can't be bypassed.
+-- Safe to re-run (create or replace).
+-- =====================================================================
+
+-- Library local date (campus is in Malaysia)
+create or replace function public.library_today()
+returns date language sql stable set search_path = '' as $$
+  select (now() at time zone 'Asia/Kuala_Lumpur')::date;
+$$;
+
+-- ===== M4: Automatic overdue fine = days late × rate, capped per item =====
+create or replace function public.calculate_overdue_fine(p_due_date date, p_returned_at timestamptz default now())
+returns numeric language sql stable set search_path = '' as $$
+  select least(
+    greatest(0, (p_returned_at at time zone 'Asia/Kuala_Lumpur')::date - p_due_date) * policy.overdue_fine_per_day,
+    policy.maximum_fine_per_item
+  )
+  from public.library_policies policy where policy.id = 1;
+$$;
+
+-- =====================================================================
+-- MODULE 3 — Borrowing & Reservations (flowcharts 3.1 – 3.4)
+-- =====================================================================
+
+-- Old versions replaced by the flowchart-based functions below (safe to re-run)
+drop function if exists public.assign_book_item_to_next_reservation(uuid);
+drop function if exists public.return_book_item(text, boolean);
+drop function if exists public.get_my_reservation_queue_positions();
+drop function if exists public.checkout_book_item(text, text);
+drop function if exists public.reserve_book(uuid);
+drop function if exists public.cancel_reservation(uuid);
+drop function if exists public.simulate_fine_payment(uuid, text);
+
+-- Reservations that were not collected in time expire, and their copy becomes available again
+create or replace function public.expire_uncollected_reservations()
+returns integer language plpgsql security definer set search_path = '' as $$
+declare
+  expired_reservation record;
+  expired_count integer := 0;
+begin
+  for expired_reservation in
+    select id, held_book_item_id from public.reservations
+    where reservation_status = 'pending' and hold_expires_at < now()
+    for update skip locked
+  loop
+    update public.reservations set reservation_status = 'expired' where id = expired_reservation.id;
+    update public.book_items set item_status = 'available'
+      where id = expired_reservation.held_book_item_id and item_status = 'on_hold';
+    expired_count := expired_count + 1;
+  end loop;
+  return expired_count;
+end; $$;
+
+-- ===== Flowchart 3.1 Staff: Create Borrowing Record =====
+-- Select Student → Select Book → Book Available? → Set Borrowing Date and Due Date
+-- → Create Borrowing Record → Update Book Availability → Show Confirmation
+create or replace function public.checkout_book_item(p_item_barcode text, p_student_identifier text, p_due_date date default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  policy public.library_policies;
+  student public.profiles;
+  item public.book_items;
+  student_reservation public.reservations;
+  active_borrowing_count integer;
+  borrowing_due_date date;
+  new_borrowing public.borrowings;
+begin
+  if not public.is_staff() then raise exception 'Only staff can create borrowing records.'; end if;
+  select * into policy from public.library_policies where id = 1;
+  perform public.expire_uncollected_reservations();
+
+  -- Select Student
+  select * into student from public.profiles where library_identifier = upper(trim(p_student_identifier));
+  if student.id is null or student.user_role <> 'student' then raise exception 'No student found with ID %.', upper(trim(p_student_identifier)); end if;
+  if student.account_status <> 'active' then raise exception 'This student account is %.', student.account_status; end if;
+
+  -- Select Book (one physical copy)
+  select * into item from public.book_items where item_barcode = upper(trim(p_item_barcode)) for update;
+  if item.id is null then raise exception 'No copy found with barcode %.', upper(trim(p_item_barcode)); end if;
+
+  -- Decision: Book Available?  (a copy on hold counts as available only for the student who reserved it)
+  select * into student_reservation from public.reservations
+    where held_book_item_id = item.id and reservation_status = 'pending' and user_id = student.id;
+  if not (item.item_status = 'available' or (item.item_status = 'on_hold' and student_reservation.id is not null)) then
+    raise exception 'Book unavailable: copy % is %.', item.item_barcode, replace(item.item_status, '_', ' ');
+  end if;
+
+  -- Library rule: each student may borrow only a limited number of books at a time
+  select count(*) into active_borrowing_count from public.borrowings where user_id = student.id and borrowing_status = 'borrowed';
+  if active_borrowing_count >= policy.maximum_active_borrowings then
+    raise exception '% already has % books borrowed (limit %).', student.full_name, active_borrowing_count, policy.maximum_active_borrowings;
+  end if;
+
+  -- Set Borrowing Date and Due Date (borrowing date = today; due date chosen by staff or the default loan period)
+  borrowing_due_date := coalesce(p_due_date, public.library_today() + policy.loan_period_days);
+  if borrowing_due_date <= public.library_today() then raise exception 'The due date must be after today.'; end if;
+
+  -- Create Borrowing Record
+  insert into public.borrowings (book_item_id, user_id, due_date, processed_by_staff_id)
+  values (item.id, student.id, borrowing_due_date, (select auth.uid()))
+  returning * into new_borrowing;
+
+  -- Update Book Availability (and close the student's reservation for this copy, if any)
+  update public.book_items set item_status = 'borrowed' where id = item.id;
+  if student_reservation.id is not null then
+    update public.reservations set reservation_status = 'fulfilled', borrowing_id = new_borrowing.id where id = student_reservation.id;
+  end if;
+
+  return jsonb_build_object('borrowing_id', new_borrowing.id, 'borrowed_at', new_borrowing.borrowed_at, 'due_date', new_borrowing.due_date,
+    'student_name', student.full_name, 'item_barcode', item.item_barcode);
+end; $$;
+
+-- ===== Flowchart 3.3 Staff: Update Borrowing Status =====
+-- Update Borrowing Status → Confirm Changes? → Save Borrowing Record → Book Returned?
+--   Yes → Update Book Availability → Show Success Message      No → Show Success Message
+create or replace function public.update_borrowing_status(p_borrowing_id uuid, p_new_borrowing_status text, p_new_due_date date default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  borrowing public.borrowings;
+  overdue_fine_amount numeric := 0;
+  days_late integer := 0;
+begin
+  if not public.is_staff() then raise exception 'Only staff can update borrowing records.'; end if;
+
+  select * into borrowing from public.borrowings where id = p_borrowing_id for update;
+  if borrowing.id is null then raise exception 'Borrowing record not found.'; end if;
+  if borrowing.borrowing_status <> 'borrowed' then raise exception 'This record is already %, so it cannot be changed.', borrowing.borrowing_status; end if;
+  if p_new_borrowing_status not in ('borrowed', 'returned', 'lost') then raise exception 'Choose Borrowed, Returned or Lost.'; end if;
+
+  -- Save Borrowing Record
+  if p_new_borrowing_status = 'borrowed' then
+    if p_new_due_date is null or p_new_due_date <= (borrowing.borrowed_at at time zone 'Asia/Kuala_Lumpur')::date then
+      raise exception 'The due date must be after the borrowing date.';
+    end if;
+    update public.borrowings set due_date = p_new_due_date where id = borrowing.id;
+  elsif p_new_borrowing_status = 'returned' then
+    update public.borrowings set borrowing_status = 'returned', returned_at = now() where id = borrowing.id;
+  else
+    -- Lost: the copy can no longer be lent out, so it is recorded as lost together with the record
+    update public.borrowings set borrowing_status = 'lost' where id = borrowing.id;
+    update public.book_items set item_status = 'lost' where id = borrowing.book_item_id;
+  end if;
+
+  -- Decision: Book Returned?
+  if p_new_borrowing_status = 'returned' then
+    -- Yes → Update Book Availability
+    update public.book_items set item_status = 'available' where id = borrowing.book_item_id;
+
+    -- Library rule: overdue fines are calculated automatically when a late book comes back
+    days_late := greatest(0, public.library_today() - borrowing.due_date);
+    overdue_fine_amount := public.calculate_overdue_fine(borrowing.due_date, now());
+    if overdue_fine_amount > 0 then
+      insert into public.fines (user_id, borrowing_id, fine_type, fine_amount, fine_reason, issued_by_staff_id)
+      values (borrowing.user_id, borrowing.id, 'overdue', overdue_fine_amount, 'Returned ' || days_late || ' day(s) late', (select auth.uid()));
+      perform public.update_outstanding_balance(borrowing.user_id);
+    end if;
+  end if;
+
+  return jsonb_build_object('borrowing_status', p_new_borrowing_status, 'is_book_returned', p_new_borrowing_status = 'returned',
+    'days_late', days_late, 'overdue_fine_amount', overdue_fine_amount);
+end; $$;
+
+-- Self-renewal (from the DFD, process 3.3): one renewal, only while the book is not overdue
+create or replace function public.renew_borrowing(p_borrowing_id uuid)
+returns date language plpgsql security definer set search_path = '' as $$
+declare
+  policy public.library_policies;
+  borrowing public.borrowings;
+  new_due_date date;
+begin
+  select * into policy from public.library_policies where id = 1;
+  select * into borrowing from public.borrowings where id = p_borrowing_id for update;
+
+  if borrowing.id is null or (borrowing.user_id <> (select auth.uid()) and not public.is_staff()) then
+    raise exception 'Borrowing record not found.';
+  end if;
+  if borrowing.borrowing_status <> 'borrowed' then raise exception 'This book has already been returned.'; end if;
+  if borrowing.due_date < public.library_today() then raise exception 'Overdue books cannot be renewed. Please return it at the counter.'; end if;
+  if borrowing.renewal_count >= policy.maximum_renewals then raise exception 'You have used all % renewal(s) for this book.', policy.maximum_renewals; end if;
+
+  new_due_date := borrowing.due_date + policy.renewal_extension_days;
+  update public.borrowings set due_date = new_due_date, renewal_count = renewal_count + 1 where id = borrowing.id;
+  return new_due_date;
+end; $$;
+
+-- ===== Flowchart 3.1 Student: Reserve a Book =====
+-- Search and Select Book → Book Available? → Confirm Reservation → Create Reservation Record
+-- → Update Book Availability → Display Reservation Status
+create or replace function public.reserve_book(p_book_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  policy public.library_policies;
+  current_user_id uuid := (select auth.uid());
+  available_item public.book_items;
+  new_reservation public.reservations;
+begin
+  if current_user_id is null then raise exception 'Please sign in first.'; end if;
+  select * into policy from public.library_policies where id = 1;
+  perform public.expire_uncollected_reservations();
+
+  if not exists (select 1 from public.books where id = p_book_id and book_status = 'active') then raise exception 'Book not found.'; end if;
+  -- Data integrity: one active reservation per student per book
+  if exists (select 1 from public.reservations where book_id = p_book_id and user_id = current_user_id and reservation_status = 'pending') then
+    raise exception 'You already have a pending reservation for this book.';
+  end if;
+
+  -- Decision: Book Available?  (take one copy that is on the shelf)
+  select * into available_item from public.book_items
+    where book_id = p_book_id and item_status = 'available'
+    order by item_barcode limit 1 for update skip locked;
+  if available_item.id is null then raise exception 'Book unavailable: no copy is on the shelf right now.'; end if;
+
+  -- Create Reservation Record (status Pending until the student collects the book)
+  insert into public.reservations (book_id, user_id, reservation_status, held_book_item_id, preferred_pickup_date, hold_expires_at)
+  values (p_book_id, current_user_id, 'pending', available_item.id, public.library_today(), now() + make_interval(days => policy.reservation_hold_days))
+  returning * into new_reservation;
+
+  -- Update Book Availability (the copy is kept aside for this student)
+  update public.book_items set item_status = 'on_hold' where id = available_item.id;
+
+  return jsonb_build_object('reservation_id', new_reservation.id, 'reservation_status', new_reservation.reservation_status,
+    'held_item_barcode', available_item.item_barcode, 'hold_expires_at', new_reservation.hold_expires_at);
+end; $$;
+
+-- ===== Flowchart 3.3 Student: Edit Reservation Details =====
+-- Edit Reservation Details → Valid Changes? → Confirm Changes? → Update Reservation Record → Show Success Message
+create or replace function public.update_reservation_details(p_reservation_id uuid, p_preferred_pickup_date date, p_reservation_note text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  reservation public.reservations;
+  last_pickup_date date;
+begin
+  select * into reservation from public.reservations where id = p_reservation_id for update;
+  if reservation.id is null or reservation.user_id <> (select auth.uid()) then raise exception 'Reservation not found.'; end if;
+
+  -- Decision: Valid Changes?  (the browser checks the same rules first)
+  if reservation.reservation_status <> 'pending' then raise exception 'Only pending reservations can be changed.'; end if;
+  last_pickup_date := (reservation.hold_expires_at at time zone 'Asia/Kuala_Lumpur')::date;
+  if p_preferred_pickup_date is null or p_preferred_pickup_date < public.library_today() or p_preferred_pickup_date > last_pickup_date then
+    raise exception 'Choose a pickup date between today and %.', to_char(last_pickup_date, 'DD Mon YYYY');
+  end if;
+  if length(coalesce(p_reservation_note, '')) > 300 then raise exception 'The note can be at most 300 characters.'; end if;
+
+  -- Update Reservation Record
+  update public.reservations
+    set preferred_pickup_date = p_preferred_pickup_date, reservation_note = nullif(trim(p_reservation_note), '')
+    where id = reservation.id;
+  return jsonb_build_object('reservation_id', reservation.id, 'preferred_pickup_date', p_preferred_pickup_date);
+end; $$;
+
+-- ===== Flowchart 3.4 Student: Cancel Reservation =====
+-- Reservation Pending? No → Display Cancellation Not Allowed
+--   Yes → Confirm Cancellation? → Cancel Reservation → Update Book Availability → Display Cancellation Status
+create or replace function public.cancel_reservation(p_reservation_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  reservation public.reservations;
+begin
+  select * into reservation from public.reservations where id = p_reservation_id for update;
+  if reservation.id is null or reservation.user_id <> (select auth.uid()) then raise exception 'Reservation not found.'; end if;
+
+  -- Decision: Reservation Pending?
+  if reservation.reservation_status <> 'pending' then
+    raise exception 'Cancellation not allowed: this reservation is already %.', reservation.reservation_status;
+  end if;
+
+  -- Cancel Reservation
+  update public.reservations set reservation_status = 'cancelled' where id = reservation.id;
+  -- Update Book Availability (the held copy goes back on the shelf)
+  update public.book_items set item_status = 'available' where id = reservation.held_book_item_id and item_status = 'on_hold';
+
+  return jsonb_build_object('reservation_id', reservation.id, 'reservation_status', 'cancelled');
+end; $$;
+
+-- ===== Flowchart 3.4 Staff: Delete Reservation Record =====
+-- Confirm Deletion? → Delete Reservation Record → Update Book Availability → Show Success Message
+create or replace function public.delete_reservation_record(p_reservation_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  reservation public.reservations;
+begin
+  if not public.is_staff() then raise exception 'Only staff can delete reservation records.'; end if;
+  select * into reservation from public.reservations where id = p_reservation_id for update;
+  if reservation.id is null then raise exception 'Reservation not found.'; end if;
+
+  -- Delete Reservation Record
+  delete from public.reservations where id = reservation.id;
+  -- Update Book Availability (only a copy still held for this reservation is released)
+  if reservation.reservation_status = 'pending' then
+    update public.book_items set item_status = 'available' where id = reservation.held_book_item_id and item_status = 'on_hold';
+  end if;
+
+  return jsonb_build_object('deleted_reservation_id', reservation.id);
+end; $$;
+
+-- =====================================================================
+-- MODULE 4 — Fines & Payments (flowcharts 4.1 – 4.5)
+-- =====================================================================
+
+-- "Update Outstanding Balance": recalculates a student's total of unpaid fines and stores it on their profile
+create or replace function public.update_outstanding_balance(p_user_id uuid)
+returns numeric language plpgsql security definer set search_path = '' as $$
+declare
+  new_outstanding_balance numeric;
+begin
+  if p_user_id <> (select auth.uid()) and not public.is_staff() and (select auth.uid()) is not null then
+    raise exception 'Permission denied.';
+  end if;
+  select coalesce(sum(fine_amount), 0) into new_outstanding_balance
+    from public.fines where user_id = p_user_id and fine_status = 'unpaid';
+
+  -- the protect_profile_columns trigger only lets this function change the balance
+  perform set_config('library.allow_balance_change', 'on', true);
+  update public.profiles set outstanding_fine_balance = new_outstanding_balance where id = p_user_id;
+  perform set_config('library.allow_balance_change', 'off', true);
+  return new_outstanding_balance;
+end; $$;
+
+-- ===== Flowchart 4.1 Staff: Create Fine Record =====
+-- Select Student → Select Borrowing Record → Enter Penalty Details and Fine Amount → Valid Details?
+-- → Create Fine Record → (Update Outstanding Balance is the next step, called by the page)
+create or replace function public.create_fine_record(p_user_id uuid, p_borrowing_id uuid, p_fine_type text, p_fine_amount numeric, p_fine_reason text)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare
+  new_fine_id uuid;
+begin
+  if not public.is_staff() then raise exception 'Only staff can create fines.'; end if;
+
+  -- Decision: Valid Details?
+  if not exists (select 1 from public.profiles where id = p_user_id and user_role = 'student') then raise exception 'Select a student.'; end if;
+  if not exists (select 1 from public.borrowings where id = p_borrowing_id and user_id = p_user_id) then
+    raise exception 'Select one of this student''s borrowing records.';
+  end if;
+  if p_fine_type not in ('overdue', 'damage', 'lost', 'other') then raise exception 'Choose a penalty type.'; end if;
+  if p_fine_amount is null or p_fine_amount <= 0 or p_fine_amount > 10000 or p_fine_amount <> round(p_fine_amount, 2) then
+    raise exception 'Enter a fine amount between 0.01 and 10000.00.';
+  end if;
+  if length(trim(coalesce(p_fine_reason, ''))) < 5 then raise exception 'Describe the penalty (at least 5 characters).'; end if;
+
+  -- Create Fine Record
+  insert into public.fines (user_id, borrowing_id, fine_type, fine_amount, fine_reason, issued_by_staff_id)
+  values (p_user_id, p_borrowing_id, p_fine_type, p_fine_amount, trim(p_fine_reason), (select auth.uid()))
+  returning id into new_fine_id;
+  return new_fine_id;
+end; $$;
+
+-- Shared "Valid Details?" check for payment requests (flowcharts 4.1 and 4.3 Student). Returns null when valid.
+create or replace function public.get_payment_details_error(p_fine public.fines, p_payment_method text, p_payment_amount numeric, p_payment_reference text, p_payment_date date)
+returns text language plpgsql stable set search_path = '' as $$
+begin
+  if p_payment_method is null or p_payment_method not in ('online_banking', 'e_wallet', 'card') then return 'Choose how you paid.'; end if;
+  if p_payment_amount is null or p_payment_amount <> p_fine.fine_amount then return 'The amount must be the full fine: RM ' || to_char(p_fine.fine_amount, 'FM999990.00') || '.'; end if;
+  if p_payment_reference is null or trim(p_payment_reference) !~ '^[A-Za-z0-9-]{6,40}$' then return 'Enter the payment reference number (6–40 letters, numbers or dashes).'; end if;
+  if p_payment_date is null or p_payment_date > public.library_today() then return 'The payment date cannot be in the future.'; end if;
+  if p_payment_date < (p_fine.issued_at at time zone 'Asia/Kuala_Lumpur')::date then return 'The payment date cannot be before the fine was issued.'; end if;
+  return null;
+end; $$;
+
+-- ===== Flowchart 4.1 Student: Create Payment Request =====
+-- Select Outstanding Fine → Enter Payment Details → Valid Details? → Create Payment Request
+-- → Set Status to Pending → Display Payment Request Status
+create or replace function public.create_payment_request(p_fine_id uuid, p_payment_method text, p_payment_amount numeric, p_payment_reference text, p_payment_date date)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  fine public.fines;
+  details_error text;
+  new_payment_request public.payment_requests;
+begin
+  select * into fine from public.fines where id = p_fine_id for update;
+  if fine.id is null or fine.user_id <> (select auth.uid()) then raise exception 'Fine not found.'; end if;
+  if fine.fine_status <> 'unpaid' then raise exception 'This fine is already %.', fine.fine_status; end if;
+  if exists (select 1 from public.payment_requests where fine_id = fine.id and request_status = 'pending') then
+    raise exception 'A payment request for this fine is already pending.';
+  end if;
+
+  -- Decision: Valid Details?
+  details_error := public.get_payment_details_error(fine, p_payment_method, p_payment_amount, p_payment_reference, p_payment_date);
+  if details_error is not null then raise exception '%', details_error; end if;
+
+  -- Create Payment Request → Set Status to Pending
+  insert into public.payment_requests (fine_id, user_id, payment_amount, payment_method, payment_reference, payment_date, request_status)
+  values (fine.id, fine.user_id, p_payment_amount, p_payment_method, upper(trim(p_payment_reference)), p_payment_date, 'pending')
+  returning * into new_payment_request;
+
+  return jsonb_build_object('payment_request_id', new_payment_request.id, 'request_status', new_payment_request.request_status);
+end; $$;
+
+-- ===== Flowchart 4.3 Student: Edit Payment Request =====
+-- Request Pending? No → Display Editing Not Allowed
+--   Yes → Edit Payment Details → Valid Changes? → Update Payment Request → Show Success Message
+create or replace function public.update_payment_request(p_payment_request_id uuid, p_payment_method text, p_payment_amount numeric, p_payment_reference text, p_payment_date date)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  payment_request public.payment_requests;
+  fine public.fines;
+  details_error text;
+begin
+  select * into payment_request from public.payment_requests where id = p_payment_request_id for update;
+  if payment_request.id is null or payment_request.user_id <> (select auth.uid()) then raise exception 'Payment request not found.'; end if;
+
+  -- Decision: Request Pending?
+  if payment_request.request_status <> 'pending' then raise exception 'Editing not allowed: this request is already %.', payment_request.request_status; end if;
+
+  -- Decision: Valid Changes?
+  select * into fine from public.fines where id = payment_request.fine_id;
+  details_error := public.get_payment_details_error(fine, p_payment_method, p_payment_amount, p_payment_reference, p_payment_date);
+  if details_error is not null then raise exception '%', details_error; end if;
+
+  -- Update Payment Request
+  update public.payment_requests
+    set payment_method = p_payment_method, payment_amount = p_payment_amount,
+        payment_reference = upper(trim(p_payment_reference)), payment_date = p_payment_date
+    where id = payment_request.id;
+  return jsonb_build_object('payment_request_id', payment_request.id, 'request_status', 'pending');
+end; $$;
+
+-- ===== Flowchart 4.4 Student: Cancel Payment Request =====
+-- Request Pending? No → Display Cancellation Not Allowed
+--   Yes → Confirm Cancellation? → Cancel Payment Request → Display Cancellation Status
+create or replace function public.cancel_payment_request(p_payment_request_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  payment_request public.payment_requests;
+begin
+  select * into payment_request from public.payment_requests where id = p_payment_request_id for update;
+  if payment_request.id is null or payment_request.user_id <> (select auth.uid()) then raise exception 'Payment request not found.'; end if;
+
+  -- Decision: Request Pending?
+  if payment_request.request_status <> 'pending' then
+    raise exception 'Cancellation not allowed: this request is already %.', payment_request.request_status;
+  end if;
+
+  -- Cancel Payment Request
+  update public.payment_requests set request_status = 'cancelled' where id = payment_request.id;
+  return jsonb_build_object('payment_request_id', payment_request.id, 'request_status', 'cancelled');
+end; $$;
+
+-- ===== Flowchart 4.3 Staff: Edit Fine Amount or Payment Status =====
+-- Valid Changes? → Update Fine Record → (Update Outstanding Balance is the next step, called by the page)
+create or replace function public.update_fine_record(p_fine_id uuid, p_fine_amount numeric, p_fine_status text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  fine public.fines;
+  pending_request public.payment_requests;
+begin
+  if not public.is_staff() then raise exception 'Only staff can edit fines.'; end if;
+  select * into fine from public.fines where id = p_fine_id for update;
+  if fine.id is null then raise exception 'Fine not found.'; end if;
+  select * into pending_request from public.payment_requests where fine_id = fine.id and request_status = 'pending' for update;
+
+  -- Decision: Valid Changes?
+  if p_fine_amount is null or p_fine_amount <= 0 or p_fine_amount > 10000 or p_fine_amount <> round(p_fine_amount, 2) then
+    raise exception 'Enter a fine amount between 0.01 and 10000.00.';
+  end if;
+  if p_fine_status not in ('unpaid', 'paid', 'waived') then raise exception 'Choose Unpaid, Paid or Waived.'; end if;
+  if pending_request.id is not null and p_fine_amount <> fine.fine_amount then
+    raise exception 'A payment request of RM % is pending for this fine. Approve or reject it (set the payment status) before changing the amount.', pending_request.payment_amount;
+  end if;
+  if p_fine_amount = fine.fine_amount and p_fine_status = fine.fine_status then raise exception 'Nothing was changed.'; end if;
+
+  -- Update Fine Record
+  update public.fines
+    set fine_amount = p_fine_amount, fine_status = p_fine_status,
+        paid_at = case when p_fine_status = 'paid' then coalesce(fine.paid_at, now()) else null end
+    where id = fine.id;
+
+  -- A pending payment request follows the new payment status: Paid → approved, Waived → rejected
+  if pending_request.id is not null and p_fine_status in ('paid', 'waived') then
+    update public.payment_requests
+      set request_status = case when p_fine_status = 'paid' then 'approved' else 'rejected' end,
+          reviewed_by_staff_id = (select auth.uid()), reviewed_at = now()
+      where id = pending_request.id;
+  end if;
+
+  return jsonb_build_object('fine_id', fine.id, 'user_id', fine.user_id, 'fine_amount', p_fine_amount, 'fine_status', p_fine_status);
+end; $$;
+
+-- =====================================================================
+-- MODULE 5 — Facility & Study Room Booking (flowcharts 5.1 – 5.5)
+-- =====================================================================
+
+-- Old versions replaced by the flowchart-based functions below (safe to re-run)
+drop function if exists public.get_facility_schedule(date);
+drop function if exists public.cancel_facility_booking(uuid);
+
+-- ===== 5.2 / 5.5: Room timeslots for one day (times only, so students never see who booked) =====
+-- slot_type: 'booking' or 'maintenance' (a period blocked by a maintenance notice)
+create or replace function public.get_facility_schedule(p_booking_date date)
+returns table (facility_id uuid, slot_start timestamptz, slot_end timestamptz, slot_type text, is_my_booking boolean)
+language sql stable security definer set search_path = '' as $$
+  select b.facility_id, b.booking_start, b.booking_end, 'booking', b.user_id = (select auth.uid())
+  from public.facility_bookings b
+  where b.booking_status = 'confirmed'
+    and (b.booking_start at time zone 'Asia/Kuala_Lumpur')::date = p_booking_date
+  union all
+  select m.facility_id, m.maintenance_start, m.maintenance_end, 'maintenance', false
+  from public.facility_maintenance_periods m
+  where (m.maintenance_start at time zone 'Asia/Kuala_Lumpur')::date <= p_booking_date
+    and (m.maintenance_end at time zone 'Asia/Kuala_Lumpur')::date >= p_booking_date;
+$$;
+
+-- ===== Shared check for booking and moving a booking: returns an error message, or null when the period is fine =====
+-- Messages that start with "Room is already booked" mean the room is not available (the "No" branch in 5.1 Student).
+create or replace function public.get_room_booking_error(p_facility_id uuid, p_booking_start timestamptz, p_booking_end timestamptz,
+                                                         p_user_id uuid, p_ignore_booking_id uuid default null)
+returns text language plpgsql stable security definer set search_path = '' as $$
+declare
+  policy public.library_policies;
+  facility public.facilities;
+  local_start timestamp := p_booking_start at time zone 'Asia/Kuala_Lumpur';
+  local_end   timestamp := p_booking_end at time zone 'Asia/Kuala_Lumpur';
+  requested_hours numeric;
+  hours_already_booked numeric;
+begin
+  select * into policy from public.library_policies where id = 1;
+  select * into facility from public.facilities where id = p_facility_id;
+
+  if facility.id is null then return 'Room not found.'; end if;
+  if not facility.is_bookable then return facility.facility_name || ' is walk-in only and cannot be booked.'; end if;
+  if facility.facility_status <> 'available' then return facility.facility_name || ' is closed for ' || facility.facility_status || '.'; end if;
+  if p_booking_start is null or p_booking_end is null or p_booking_end <= p_booking_start then return 'The end time must be after the start time.'; end if;
+  if p_booking_start <= now() then return 'Please choose a time in the future.'; end if;
+  if local_start::date > public.library_today() + 14 then return 'You can book up to 14 days ahead.'; end if;
+  if local_start::date <> local_end::date then return 'A booking must start and end on the same day.'; end if;
+  if extract(minute from local_start) <> 0 or extract(minute from local_end) <> 0 then return 'Bookings are made in whole-hour slots.'; end if;
+  if extract(hour from local_start) < policy.library_opening_hour or extract(hour from local_end) > policy.library_closing_hour then
+    return 'The library is open from ' || policy.library_opening_hour || ':00 to ' || policy.library_closing_hour || ':00.';
+  end if;
+
+  -- Daily limit per student (staff are not limited)
+  requested_hours := extract(epoch from (p_booking_end - p_booking_start)) / 3600;
+  select coalesce(sum(extract(epoch from (booking_end - booking_start)) / 3600), 0) into hours_already_booked
+    from public.facility_bookings
+    where user_id = p_user_id and booking_status = 'confirmed'
+      and id is distinct from p_ignore_booking_id
+      and (booking_start at time zone 'Asia/Kuala_Lumpur')::date = local_start::date;
+  if not exists (select 1 from public.profiles where id = p_user_id and user_role = 'staff')
+     and hours_already_booked + requested_hours > policy.maximum_booking_hours_per_day then
+    return 'You can book up to ' || policy.maximum_booking_hours_per_day || ' hour(s) per day. You already have ' || round(hours_already_booked, 1)::float || ' hour(s) booked that day.';
+  end if;
+
+  -- Is Selected Room Still Available? (another booking or a maintenance period in the same time)
+  if exists (select 1 from public.facility_bookings
+             where facility_id = p_facility_id and booking_status = 'confirmed' and id is distinct from p_ignore_booking_id
+               and tstzrange(booking_start, booking_end) && tstzrange(p_booking_start, p_booking_end)) then
+    return 'Room is already booked at that time. Please choose another room or time.';
+  end if;
+  if exists (select 1 from public.facility_maintenance_periods
+             where facility_id = p_facility_id and tstzrange(maintenance_start, maintenance_end) && tstzrange(p_booking_start, p_booking_end)) then
+    return 'Room is already booked for maintenance at that time. Please choose another room or time.';
+  end if;
+  return null;
+end; $$;
+
+-- ===== Flowchart 5.1 Student: Create Booking =====
+-- Is Selected Room Still Available? → Yes → Book Room → Update Booked Room to Facility & Study Room Database
+create or replace function public.book_facility(p_facility_id uuid, p_booking_start timestamptz, p_booking_end timestamptz, p_booking_purpose text default null)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare
+  current_user_id uuid := (select auth.uid());
+  booking_error text;
+  new_booking_id uuid;
+begin
+  if current_user_id is null then raise exception 'Please sign in first.'; end if;
+  perform pg_advisory_xact_lock(hashtext('room-booking-' || current_user_id::text)); -- one booking at a time per user (daily limit)
+
+  booking_error := public.get_room_booking_error(p_facility_id, p_booking_start, p_booking_end, current_user_id);
+  if booking_error is not null then raise exception '%', booking_error; end if;
+
+  begin
+    insert into public.facility_bookings (facility_id, user_id, booking_start, booking_end, booking_purpose)
+    values (p_facility_id, current_user_id, p_booking_start, p_booking_end, nullif(trim(p_booking_purpose), ''))
+    returning id into new_booking_id;
+  exception when exclusion_violation then
+    raise exception 'Room is already booked at that time. Someone took the slot a moment ago.';
+  end;
+  return new_booking_id;
+end; $$;
+
+-- ===== Flowchart 5.3 Student: Edit Bookings Date & Time =====
+-- Confirm Changes? Yes → Update Selected Period to Facility & Study Room Timeslots
+create or replace function public.update_facility_booking_time(p_booking_id uuid, p_booking_start timestamptz, p_booking_end timestamptz)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  current_user_id uuid := (select auth.uid());
+  booking public.facility_bookings;
+  booking_error text;
+begin
+  select * into booking from public.facility_bookings where id = p_booking_id for update;
+  if booking.id is null or booking.user_id <> current_user_id then raise exception 'Booking not found.'; end if;
+  if booking.booking_status <> 'confirmed' then raise exception 'Only confirmed bookings can be changed.'; end if;
+  if booking.booking_start <= now() then raise exception 'This booking has already started and cannot be changed.'; end if;
+  if booking.booking_start = p_booking_start and booking.booking_end = p_booking_end then raise exception 'Nothing was changed.'; end if;
+
+  booking_error := public.get_room_booking_error(booking.facility_id, p_booking_start, p_booking_end, current_user_id, booking.id);
+  if booking_error is not null then raise exception '%', booking_error; end if;
+
+  begin
+    update public.facility_bookings set booking_start = p_booking_start, booking_end = p_booking_end where id = booking.id;
+  exception when exclusion_violation then
+    raise exception 'Room is already booked at that time. Someone took the slot a moment ago.';
+  end;
+  return jsonb_build_object('booking_id', booking.id, 'booking_start', p_booking_start, 'booking_end', p_booking_end);
+end; $$;
+
+-- ===== Flowchart 5.4 Student: Cancel Room Booking =====
+-- Write reason of deletion → Confirm Cancel? Yes → Delete Selected Booking (taken off the timetable, kept as "cancelled")
+create or replace function public.cancel_facility_booking(p_booking_id uuid, p_cancellation_reason text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  booking public.facility_bookings;
+begin
+  if length(trim(coalesce(p_cancellation_reason, ''))) < 3 then raise exception 'Please write the reason for cancelling.'; end if;
+  select * into booking from public.facility_bookings where id = p_booking_id for update;
+  if booking.id is null or booking.user_id <> (select auth.uid()) then raise exception 'Booking not found.'; end if;
+  if booking.booking_status <> 'confirmed' then raise exception 'This booking is already %.', booking.booking_status; end if;
+  if booking.booking_start <= now() then raise exception 'This booking has already started and cannot be cancelled.'; end if;
+
+  update public.facility_bookings
+    set booking_status = 'cancelled', cancellation_reason = trim(p_cancellation_reason), cancelled_by = 'student', cancelled_at = now()
+    where id = booking.id;
+  return jsonb_build_object('booking_id', booking.id, 'booking_status', 'cancelled');
+end; $$;
+
+-- ===== Flowchart 5.4 Staff: Delete Room Booking =====
+-- Confirm Delete? Yes → Delete Selected Booking → Inform Students with Selected Booking
+create or replace function public.delete_facility_booking(p_booking_id uuid, p_deletion_reason text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  booking public.facility_bookings;
+  room_name text;
+begin
+  if not public.is_staff() then raise exception 'Only staff can delete room bookings.'; end if;
+  if length(trim(coalesce(p_deletion_reason, ''))) < 3 then raise exception 'Please write the reason for deleting this booking.'; end if;
+  select * into booking from public.facility_bookings where id = p_booking_id for update;
+  if booking.id is null then raise exception 'Booking not found.'; end if;
+  if booking.booking_status <> 'confirmed' then raise exception 'This booking is already %.', booking.booking_status; end if;
+  select facility_name into room_name from public.facilities where id = booking.facility_id;
+
+  -- Delete Selected Booking
+  update public.facility_bookings
+    set booking_status = 'cancelled', cancellation_reason = trim(p_deletion_reason), cancelled_by = 'staff', cancelled_at = now()
+    where id = booking.id;
+
+  -- Inform Students with Selected Booking
+  insert into public.user_notifications (user_id, notification_title, notification_message)
+  values (booking.user_id, 'Room booking cancelled by the library',
+          room_name || ', ' || to_char(booking.booking_start at time zone 'Asia/Kuala_Lumpur', 'DD Mon YYYY HH24:MI') || '–'
+          || to_char(booking.booking_end at time zone 'Asia/Kuala_Lumpur', 'HH24:MI') || '. Reason: ' || trim(p_deletion_reason));
+
+  return jsonb_build_object('booking_id', booking.id, 'is_student_informed', true);
+end; $$;
+
+-- ===== Flowchart 5.1 Staff: "Check Facilities & Study Room Database" → "Is Room Name and Location new and unused?" =====
+create or replace function public.check_room_name_and_location(p_facility_name text, p_floor_level integer, p_facility_location text)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_staff() then raise exception 'Staff only.'; end if;
+  return jsonb_build_object(
+    'is_name_used', exists (select 1 from public.facilities where lower(facility_name) = lower(trim(p_facility_name))),
+    'is_location_used', exists (select 1 from public.facilities
+                                where floor_level = p_floor_level and lower(facility_location) = lower(trim(p_facility_location))));
+end; $$;
+
+-- ===== Flowchart 5.1 Staff: Create New Room → Update New Room Facility ID → Update New Room to the database =====
+create sequence if not exists public.facility_code_number_sequence;
+create or replace function public.create_facility_room(p_facility_name text, p_facility_type text, p_capacity integer,
+                                                       p_equipment text, p_floor_level integer, p_facility_location text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  name_and_location jsonb;
+  rooms_on_floor integer;
+  new_facility_id uuid;
+  new_facility_code text;
+begin
+  if not public.is_staff() then raise exception 'Only staff can add rooms.'; end if;
+
+  -- All Details Valid? (checked again here so the rule can't be skipped)
+  if length(trim(coalesce(p_facility_name, ''))) < 3 then raise exception 'Validation error: the room name needs at least 3 characters.'; end if;
+  if p_facility_type not in ('study_room', 'discussion_room', 'computer_lab', 'quiet_zone', 'event_hall') then raise exception 'Validation error: choose a room type.'; end if;
+  if p_capacity is null or p_capacity < 1 or p_capacity > 200 then raise exception 'Validation error: capacity must be between 1 and 200.'; end if;
+  if length(trim(coalesce(p_equipment, ''))) < 3 then raise exception 'Validation error: list the equipment in the room.'; end if;
+  if p_floor_level is null or p_floor_level not between 1 and 3 then raise exception 'Validation error: the level must be 1, 2 or 3.'; end if;
+  if length(trim(coalesce(p_facility_location, ''))) < 3 then raise exception 'Validation error: describe where the room is.'; end if;
+
+  -- Is Room Name and Location new and unused?
+  name_and_location := public.check_room_name_and_location(p_facility_name, p_floor_level, p_facility_location);
+  if (name_and_location ->> 'is_name_used')::boolean then raise exception 'Room duplication error: a room named "%" already exists.', trim(p_facility_name); end if;
+  if (name_and_location ->> 'is_location_used')::boolean then raise exception 'Room duplication error: level % already has a room at "%".', p_floor_level, trim(p_facility_location); end if;
+
+  -- Create New Room (placed in the next free box along the top of the floor map; staff can move it later)
+  select count(*) into rooms_on_floor from public.facilities where floor_level = p_floor_level;
+  insert into public.facilities (facility_name, facility_type, capacity, amenities, floor_level, facility_location,
+                                 is_bookable, map_position_left, map_position_top, map_width, map_height)
+  values (trim(p_facility_name), p_facility_type, p_capacity, trim(p_equipment), p_floor_level, trim(p_facility_location),
+          p_facility_type in ('study_room', 'discussion_room'), 2 + (rooms_on_floor % 5) * 19.5, 4, 18, 26)
+  returning id into new_facility_id;
+
+  -- Update New Room Facility ID
+  new_facility_code := 'FAC-' || lpad(nextval('public.facility_code_number_sequence')::text, 4, '0');
+  update public.facilities set facility_code = new_facility_code where id = new_facility_id;
+
+  return jsonb_build_object('facility_id', new_facility_id, 'facility_code', new_facility_code);
+end; $$;
+
+-- ===== Flowchart 5.3 Staff: Maintenance Notice for Students =====
+-- Issues = Others? → Write other Issues → Check database → Did selected period bump any bookings?
+--   Yes → Auto Inform students with bumped bookings → Update Selected Period to Facility & Study Room Timeslots
+create or replace function public.create_maintenance_notice(p_facility_id uuid, p_maintenance_start timestamptz, p_maintenance_end timestamptz,
+                                                            p_maintenance_issue text, p_other_issue_details text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  facility public.facilities;
+  issue_text text;
+  bumped_booking record;
+  bumped_booking_count integer := 0;
+  new_maintenance_id uuid;
+begin
+  if not public.is_staff() then raise exception 'Only staff can post maintenance notices.'; end if;
+  select * into facility from public.facilities where id = p_facility_id;
+  if facility.id is null then raise exception 'Room not found.'; end if;
+  if p_maintenance_start is null or p_maintenance_end is null or p_maintenance_end <= p_maintenance_start then
+    raise exception 'The end time must be after the start time.';
+  end if;
+  if p_maintenance_end <= now() then raise exception 'The maintenance period has already passed.'; end if;
+  if p_maintenance_issue not in ('air_conditioning', 'electrical_and_lighting', 'projector_or_screen', 'furniture', 'cleaning', 'others') then
+    raise exception 'Choose an issue.';
+  end if;
+
+  -- Issues = Others? Yes → the written issue is required
+  if p_maintenance_issue = 'others' then
+    if length(trim(coalesce(p_other_issue_details, ''))) < 5 then raise exception 'Please describe the other issue (at least 5 characters).'; end if;
+    issue_text := trim(p_other_issue_details);
+  else
+    issue_text := initcap(replace(p_maintenance_issue, '_', ' '));
+  end if;
+
+  -- Check Facilities & Study Room Database → Did selected period bump any bookings?
+  for bumped_booking in
+    select id, user_id, booking_start, booking_end from public.facility_bookings
+    where facility_id = p_facility_id and booking_status = 'confirmed'
+      and tstzrange(booking_start, booking_end) && tstzrange(p_maintenance_start, p_maintenance_end)
+    for update
+  loop
+    update public.facility_bookings
+      set booking_status = 'cancelled', cancelled_by = 'maintenance', cancelled_at = now(),
+          cancellation_reason = 'Maintenance: ' || issue_text
+      where id = bumped_booking.id;
+    -- Yes → Auto Inform students with bumped bookings
+    insert into public.user_notifications (user_id, notification_title, notification_message)
+    values (bumped_booking.user_id, 'Room booking cancelled for maintenance',
+            facility.facility_name || ', ' || to_char(bumped_booking.booking_start at time zone 'Asia/Kuala_Lumpur', 'DD Mon YYYY HH24:MI') || '–'
+            || to_char(bumped_booking.booking_end at time zone 'Asia/Kuala_Lumpur', 'HH24:MI') || '. Issue: ' || issue_text || '. Please book another room.');
+    bumped_booking_count := bumped_booking_count + 1;
+  end loop;
+
+  -- Update Selected Period to Facility & Study Room Timeslots
+  insert into public.facility_maintenance_periods (facility_id, maintenance_start, maintenance_end, maintenance_issue, other_issue_details, created_by_staff_id)
+  values (p_facility_id, p_maintenance_start, p_maintenance_end, p_maintenance_issue,
+          case when p_maintenance_issue = 'others' then trim(p_other_issue_details) end, (select auth.uid()))
+  returning id into new_maintenance_id;
+
+  return jsonb_build_object('maintenance_id', new_maintenance_id, 'bumped_booking_count', bumped_booking_count, 'issue_text', issue_text);
+end; $$;
+
+-- Students mark their notifications as read (dashboard)
+create or replace function public.mark_my_notifications_read()
+returns integer language plpgsql security definer set search_path = '' as $$
+declare updated_count integer;
+begin
+  update public.user_notifications set is_read = true where user_id = (select auth.uid()) and not is_read;
+  get diagnostics updated_count = row_count;
+  return updated_count;
+end; $$;
+
+-- =====================================================================
+-- MODULE 6 — Events & Workshops (flowcharts 6.1 – 6.4)
+-- =====================================================================
+
+drop function if exists public.cancel_event_registration(uuid);
+
+-- ===== Registration counts per event (public, no names) =====
+create or replace function public.get_event_registration_counts()
+returns table (event_id uuid, registered_count bigint)
+language sql stable security definer set search_path = '' as $$
+  select event_id, count(*) from public.event_registrations
+  where registration_status = 'registered' group by event_id;
+$$;
+
+-- ===== 6.1 Staff / 6.3 Staff: "All Details Valid?" — returns an error message, or null when valid =====
+create or replace function public.get_event_details_error(p_event_title text, p_event_speaker text, p_event_description text,
+                                                          p_event_capacity integer, p_event_start timestamptz, p_event_end timestamptz,
+                                                          p_existing_event_id uuid default null)
+returns text language plpgsql stable security definer set search_path = '' as $$
+declare
+  registered_count integer := 0;
+  existing_event public.events;
+begin
+  if length(trim(coalesce(p_event_title, ''))) < 5 then return 'The event title needs at least 5 characters.'; end if;
+  if length(trim(coalesce(p_event_speaker, ''))) < 3 then return 'Enter the speaker''s name.'; end if;
+  if length(trim(coalesce(p_event_description, ''))) < 20 then return 'The description needs at least 20 characters.'; end if;
+  if p_event_capacity is null or p_event_capacity < 1 or p_event_capacity > 1000 then return 'Capacity must be between 1 and 1000.'; end if;
+  if p_event_start is null or p_event_end is null then return 'Enter the date and time.'; end if;
+  if p_event_end <= p_event_start then return 'The event must end after it starts.'; end if;
+  if (p_event_start at time zone 'Asia/Kuala_Lumpur')::date <> (p_event_end at time zone 'Asia/Kuala_Lumpur')::date then
+    return 'The event must start and end on the same day.';
+  end if;
+
+  if p_existing_event_id is null then
+    if p_event_start <= now() then return 'The event must start in the future.'; end if;
+  else
+    select * into existing_event from public.events where id = p_existing_event_id;
+    -- a new start time must be in the future; an unchanged one may already be past
+    if p_event_start <> existing_event.event_start and p_event_start <= now() then return 'The new start time must be in the future.'; end if;
+    select count(*) into registered_count from public.event_registrations where event_id = p_existing_event_id and registration_status = 'registered';
+    if p_event_capacity < registered_count then
+      return 'Capacity cannot be lower than the ' || registered_count || ' student(s) already registered.';
+    end if;
+  end if;
+  return null;
+end; $$;
+
+-- ===== Flowchart 6.1 Staff: Host Event =====
+-- Create New Event → Update New Event ID → Update New Event to Event & Registrations Database
+create sequence if not exists public.event_code_number_sequence;
+create or replace function public.create_event(p_event_title text, p_event_speaker text, p_event_description text, p_event_capacity integer,
+                                               p_event_start timestamptz, p_event_end timestamptz,
+                                               p_event_category text default 'workshop', p_event_venue text default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  details_error text;
+  new_event_id uuid;
+  new_event_code text;
+begin
+  if not public.is_staff() then raise exception 'Only staff can host events.'; end if;
+  details_error := public.get_event_details_error(p_event_title, p_event_speaker, p_event_description, p_event_capacity, p_event_start, p_event_end);
+  if details_error is not null then raise exception 'Validation error: %', details_error; end if;
+
+  -- Create New Event
+  insert into public.events (event_title, event_speaker, event_description, event_capacity, event_start, event_end,
+                             event_category, event_venue, created_by_staff_id)
+  values (trim(p_event_title), trim(p_event_speaker), trim(p_event_description), p_event_capacity, p_event_start, p_event_end,
+          coalesce(nullif(p_event_category, ''), 'workshop'), nullif(trim(coalesce(p_event_venue, '')), ''), (select auth.uid()))
+  returning id into new_event_id;
+
+  -- Update New Event ID
+  new_event_code := 'EVT-' || lpad(nextval('public.event_code_number_sequence')::text, 4, '0');
+  update public.events set event_code = new_event_code where id = new_event_id;
+
+  return jsonb_build_object('event_id', new_event_id, 'event_code', new_event_code);
+end; $$;
+
+-- ===== Flowchart 6.3 Staff: Edit Event Details → Confirm Changes? Yes → Update Event Details =====
+create or replace function public.update_event_details(p_event_id uuid, p_event_title text, p_event_speaker text, p_event_description text,
+                                                       p_event_capacity integer, p_event_start timestamptz, p_event_end timestamptz,
+                                                       p_event_category text, p_event_venue text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  event_record public.events;
+  details_error text;
+begin
+  if not public.is_staff() then raise exception 'Only staff can edit events.'; end if;
+  select * into event_record from public.events where id = p_event_id for update;
+  if event_record.id is null then raise exception 'Event not found.'; end if;
+  if event_record.event_status = 'cancelled' then raise exception 'A cancelled event cannot be edited.'; end if;
+
+  details_error := public.get_event_details_error(p_event_title, p_event_speaker, p_event_description, p_event_capacity,
+                                                  p_event_start, p_event_end, p_event_id);
+  if details_error is not null then raise exception 'Validation error: %', details_error; end if;
+
+  update public.events set
+    event_title = trim(p_event_title), event_speaker = trim(p_event_speaker), event_description = trim(p_event_description),
+    event_capacity = p_event_capacity, event_start = p_event_start, event_end = p_event_end,
+    event_category = coalesce(nullif(p_event_category, ''), event_record.event_category),
+    event_venue = nullif(trim(coalesce(p_event_venue, '')), '')
+  where id = p_event_id;
+  return jsonb_build_object('event_id', p_event_id, 'event_code', event_record.event_code);
+end; $$;
+
+-- ===== Flowchart 6.4 Staff: Cancel Event =====
+-- Write reason of Cancellation → Confirm Cancel? Yes → Delete Selected Event (taken off the schedule, kept as "cancelled"
+-- with the reason so registered students can still see what happened)
+create or replace function public.cancel_event(p_event_id uuid, p_cancellation_reason text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  event_record public.events;
+  registered_count integer;
+begin
+  if not public.is_staff() then raise exception 'Only staff can cancel events.'; end if;
+  if length(trim(coalesce(p_cancellation_reason, ''))) < 5 then raise exception 'Please write the reason for cancelling (at least 5 characters).'; end if;
+  select * into event_record from public.events where id = p_event_id for update;
+  if event_record.id is null then raise exception 'Event not found.'; end if;
+  if event_record.event_status <> 'scheduled' then raise exception 'This event is already %.', event_record.event_status; end if;
+
+  update public.events set event_status = 'cancelled', cancellation_reason = trim(p_cancellation_reason), cancelled_at = now()
+  where id = p_event_id;
+  select count(*) into registered_count from public.event_registrations where event_id = p_event_id and registration_status = 'registered';
+  return jsonb_build_object('event_id', p_event_id, 'registered_count', registered_count);
+end; $$;
+
+-- ===== Flowchart 6.1 Student: Register for Event =====
+-- Is Event Capacity Still Available? No → "Event capacity is full"; Yes → Register for Event → Update database
+create or replace function public.register_for_event(p_event_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  event_record public.events;
+  current_user_id uuid := (select auth.uid());
+  registered_count integer;
+begin
+  if current_user_id is null then raise exception 'Please sign in first.'; end if;
+  select * into event_record from public.events where id = p_event_id for update; -- lock so two people can't take the last seat
+  if event_record.id is null then raise exception 'Event not found.'; end if;
+  if event_record.event_status <> 'scheduled' then raise exception 'This event is %.', event_record.event_status; end if;
+  if event_record.event_start <= now() then raise exception 'Registration has closed because the event has started.'; end if;
+  if exists (select 1 from public.event_registrations where event_id = p_event_id and user_id = current_user_id and registration_status = 'registered') then
+    raise exception 'You are already registered for this event.';
+  end if;
+
+  select count(*) into registered_count from public.event_registrations where event_id = p_event_id and registration_status = 'registered';
+  if registered_count >= event_record.event_capacity then raise exception 'Event capacity is full.'; end if;
+
+  insert into public.event_registrations (event_id, user_id) values (p_event_id, current_user_id)
+  on conflict (event_id, user_id) do update
+    set registration_status = 'registered', registered_at = now(), has_attended = false, attended_at = null,
+        cancellation_reason = null, cancelled_at = null;
+end; $$;
+
+-- ===== Flowchart 6.4 Student: Cancel Registrations =====
+-- Select Registered Events → Write reason of Cancellation → Confirm Cancel? Yes → Cancel Selected Registrations
+create or replace function public.cancel_event_registrations(p_event_ids uuid[], p_cancellation_reason text)
+returns integer language plpgsql security definer set search_path = '' as $$
+declare
+  cancelled_count integer;
+begin
+  if coalesce(array_length(p_event_ids, 1), 0) = 0 then raise exception 'Select at least one registered event.'; end if;
+  if length(trim(coalesce(p_cancellation_reason, ''))) < 3 then raise exception 'Please write the reason for cancelling.'; end if;
+
+  update public.event_registrations r
+    set registration_status = 'cancelled', cancellation_reason = trim(p_cancellation_reason), cancelled_at = now()
+    from public.events e
+    where e.id = r.event_id and r.event_id = any (p_event_ids)
+      and r.user_id = (select auth.uid()) and r.registration_status = 'registered' and e.event_start > now();
+  get diagnostics cancelled_count = row_count;
+  if cancelled_count = 0 then raise exception 'None of the selected registrations can be cancelled (already cancelled or the event has started).'; end if;
+  return cancelled_count;
+end; $$;
+
+-- ===== Flowchart 6.3 Student: Event Feedback =====
+-- Select Registered or Participated Events → Write Feedbacks → All Details Valid? Yes → Send Feedback to Staff
+create or replace function public.send_event_feedback(p_event_id uuid, p_feedback_rating integer, p_feedback_comment text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  current_user_id uuid := (select auth.uid());
+  event_record public.events;
+begin
+  select * into event_record from public.events where id = p_event_id;
+  if event_record.id is null then raise exception 'Event not found.'; end if;
+  if not exists (select 1 from public.event_registrations
+                 where event_id = p_event_id and user_id = current_user_id
+                   and (registration_status = 'registered' or has_attended)) then
+    raise exception 'You can only give feedback on events you registered for or took part in.';
+  end if;
+  if event_record.event_end > now() then raise exception 'Feedback opens after the event has ended.'; end if;
+  if p_feedback_rating is null or p_feedback_rating not between 1 and 5 then raise exception 'Validation error: choose a rating from 1 to 5 stars.'; end if;
+  if length(trim(coalesce(p_feedback_comment, ''))) < 10 or length(trim(p_feedback_comment)) > 1000 then
+    raise exception 'Validation error: the feedback must be between 10 and 1000 characters.';
+  end if;
+
+  -- Send Feedback to Staff (one feedback per event; sending again replaces it)
+  insert into public.event_feedback (event_id, user_id, feedback_rating, feedback_comment)
+  values (p_event_id, current_user_id, p_feedback_rating, trim(p_feedback_comment))
+  on conflict (event_id, user_id) do update
+    set feedback_rating = excluded.feedback_rating, feedback_comment = excluded.feedback_comment, created_at = now();
+  return jsonb_build_object('event_id', p_event_id, 'is_sent', true);
+end; $$;
+
+-- ===== Staff: check-in by Student ID / QR scan (kept from the DFD; registered students only) =====
+create or replace function public.mark_event_attendance(p_event_id uuid, p_library_identifier text)
+returns text language plpgsql security definer set search_path = '' as $$
+declare
+  attendee public.profiles;
+  registration public.event_registrations;
+begin
+  if not public.is_staff() then raise exception 'Only staff can mark attendance.'; end if;
+  select * into attendee from public.profiles where library_identifier = upper(trim(p_library_identifier));
+  if attendee.id is null then raise exception 'No user found with ID %.', upper(trim(p_library_identifier)); end if;
+  select * into registration from public.event_registrations where event_id = p_event_id and user_id = attendee.id;
+  if registration.id is null or registration.registration_status <> 'registered' then
+    raise exception '% is not registered for this event.', attendee.full_name;
+  end if;
+  if registration.has_attended then raise exception '% is already checked in.', attendee.full_name; end if;
+  update public.event_registrations set has_attended = true, attended_at = now() where id = registration.id;
+  return attendee.full_name;
+end; $$;
+
+-- ===== M1: account deletion is done by the Edge Function "delete-user-account" (flowchart 1.4) =====
+drop function if exists public.archive_my_account();
+
+-- ===== M1 flowchart 1.4: "Check unreturned books or unpaid fines?" =====
+-- Used before deleting an account (student deleting self, staff deleting a student). Self or staff only.
+create or replace function public.check_unreturned_books_or_unpaid_fines(p_user_id uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  unreturned_book_count integer;
+  unpaid_fine_count integer;
+  unpaid_fine_total numeric;
+begin
+  if p_user_id <> (select auth.uid()) and not public.is_staff() then raise exception 'Permission Denied'; end if;
+  select count(*) into unreturned_book_count from public.borrowings where user_id = p_user_id and borrowing_status = 'borrowed';
+  select count(*), coalesce(sum(fine_amount), 0) into unpaid_fine_count, unpaid_fine_total
+    from public.fines where user_id = p_user_id and fine_status = 'unpaid';
+  return jsonb_build_object(
+    'unreturned_book_count', unreturned_book_count,
+    'unpaid_fine_count', unpaid_fine_count,
+    'unpaid_fine_total', unpaid_fine_total,
+    'has_unreturned_books_or_unpaid_fines', unreturned_book_count > 0 or unpaid_fine_count > 0);
+end; $$;
+
+-- ===== M1 flowchart 1.5: Digital Library Card =====
+-- "Retrieve User Profile and Unique User Identifier" → "Existing QR Card Available?"
+--   Yes → "Retrieve Existing QR Card"
+--   No  → "Generate Unique Scannable QR Code" → "Associate QR Code with User Profile"
+create or replace function public.get_or_create_library_card_code()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  current_user_id uuid := (select auth.uid());
+  existing_library_card_code text;
+  new_library_card_code text;
+begin
+  if current_user_id is null then raise exception 'Please sign in first.'; end if;
+
+  -- Step: Retrieve User Profile and Unique User Identifier
+  select library_card_code into existing_library_card_code from public.profiles where id = current_user_id;
+  if not found then raise exception 'Profile not found.'; end if;
+
+  -- Decision: Existing QR Card Available?
+  if existing_library_card_code is not null then
+    -- Yes → Retrieve Existing QR Card
+    return jsonb_build_object('library_card_code', existing_library_card_code, 'was_generated', false);
+  end if;
+
+  -- No → Generate Unique Scannable QR Code (random, unguessable, unique)
+  loop
+    new_library_card_code := 'LC-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 16));
+    exit when not exists (select 1 from public.profiles where library_card_code = new_library_card_code);
+  end loop;
+
+  -- Associate QR Code with User Profile (flag lets the protect_profile_columns trigger accept this one change)
+  perform set_config('library.allow_card_code_change', 'on', true);
+  update public.profiles set library_card_code = new_library_card_code where id = current_user_id;
+  perform set_config('library.allow_card_code_change', 'off', true);
+
+  return jsonb_build_object('library_card_code', new_library_card_code, 'was_generated', true);
+end; $$;
+
+-- ===== M1 flowchart 1.5 (Staff): Decision "Clock-in?" =====
+--   Yes (not clocked in yet) → "Update start time" → "Display clock-in time"
+--   No  (already clocked in) → "Update end time"   → "Display clock-out time"
+create or replace function public.record_staff_clock_event()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  open_session public.staff_attendance;
+begin
+  if not public.is_staff() then raise exception 'Only staff can clock in or out.'; end if;
+
+  select * into open_session from public.staff_attendance
+    where staff_id = (select auth.uid()) and end_time is null for update;
+
+  if open_session.id is null then
+    -- Clock-in? Yes → Update start time
+    insert into public.staff_attendance (staff_id) values ((select auth.uid())) returning * into open_session;
+    return jsonb_build_object('clock_action', 'clock_in', 'start_time', open_session.start_time, 'end_time', null);
+  else
+    -- Clock-in? No → Update end time (clock-out)
+    update public.staff_attendance set end_time = now() where id = open_session.id returning * into open_session;
+    return jsonb_build_object('clock_action', 'clock_out', 'start_time', open_session.start_time, 'end_time', open_session.end_time);
+  end if;
+end; $$;
+
+-- ===== M2 flowchart 2.4 (Staff): Decision "Item have active borrowings or reservations?" =====
+create or replace function public.check_active_borrowings_or_reservations(p_book_id uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  active_borrowing_count integer;
+  active_reservation_count integer;
+begin
+  if not public.is_staff() then raise exception 'Only staff can archive records.'; end if;
+  select count(*) into active_borrowing_count
+    from public.borrowings b join public.book_items i on i.id = b.book_item_id
+    where i.book_id = p_book_id and b.borrowing_status = 'borrowed';
+  select count(*) into active_reservation_count
+    from public.reservations where book_id = p_book_id and reservation_status = 'pending';
+  return jsonb_build_object(
+    'active_borrowing_count', active_borrowing_count,
+    'active_reservation_count', active_reservation_count,
+    'has_active_borrowings_or_reservations', active_borrowing_count > 0 or active_reservation_count > 0);
+end; $$;
+
+-- ===== M2 flowchart 2.4 (Staff): after "Click Confirm" → "Update item status" =====
+-- Re-checks the decision inside the same transaction so nothing can be borrowed in between.
+create or replace function public.archive_book_record(p_book_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  activity_check jsonb;
+begin
+  if not public.is_staff() then raise exception 'Only staff can archive records.'; end if;
+  perform 1 from public.books where id = p_book_id for update;
+  if not found then raise exception 'Book not found.'; end if;
+
+  activity_check := public.check_active_borrowings_or_reservations(p_book_id);
+  if (activity_check->>'has_active_borrowings_or_reservations')::boolean then
+    raise exception 'Unable to archive: this item has active borrowings or reservations.';
+  end if;
+
+  update public.books set book_status = 'archived' where id = p_book_id;
+  update public.book_items set item_status = 'archived' where book_id = p_book_id and item_status in ('available', 'damaged');
+  return jsonb_build_object('archived', true);
+end; $$;
+
+-- ===== Staff dashboard numbers in one call =====
+create or replace function public.get_staff_dashboard_statistics()
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.is_staff() then raise exception 'Staff only.'; end if;
+  return jsonb_build_object(
+    'total_titles',            (select count(*) from public.books where book_status = 'active'),
+    'total_copies',            (select count(*) from public.book_items where item_status <> 'archived'),
+    'copies_available',        (select count(*) from public.book_items where item_status = 'available'),
+    'active_borrowings',       (select count(*) from public.borrowings where borrowing_status = 'borrowed'),
+    'overdue_borrowings',      (select count(*) from public.borrowings where borrowing_status = 'borrowed' and due_date < public.library_today()),
+    'pending_reservations',    (select count(*) from public.reservations where reservation_status = 'pending'),
+    'pending_payment_requests', (select count(*) from public.payment_requests where request_status = 'pending'),
+    'unpaid_fines_total',      (select coalesce(sum(fine_amount), 0) from public.fines where fine_status = 'unpaid'),
+    'fines_collected_total',   (select coalesce(sum(fine_amount), 0) from public.fines where fine_status = 'paid'),
+    'room_bookings_today',     (select count(*) from public.facility_bookings where booking_status = 'confirmed' and (booking_start at time zone 'Asia/Kuala_Lumpur')::date = public.library_today()),
+    'rooms_in_maintenance',    (select count(*) from public.facilities where facility_status <> 'available'),
+    'upcoming_events',         (select count(*) from public.events where event_status = 'scheduled' and event_start > now()),
+    'total_students',          (select count(*) from public.profiles where user_role = 'student' and account_status = 'active'),
+    'open_error_reports',      (select count(*) from public.item_error_reports where report_status = 'open'),
+    'pending_acquisition_requests', (select count(*) from public.acquisition_requests where request_status = 'pending')
+  );
+end; $$;
+
+-- ===== Permissions: signed-in users only (each function checks the role inside) =====
+do $$
+declare function_signature text;
+begin
+  foreach function_signature in array array[
+    'public.expire_uncollected_reservations()', 'public.checkout_book_item(text, text, date)', 'public.update_borrowing_status(uuid, text, date)',
+    'public.renew_borrowing(uuid)', 'public.reserve_book(uuid)', 'public.update_reservation_details(uuid, date, text)',
+    'public.cancel_reservation(uuid)', 'public.delete_reservation_record(uuid)',
+    'public.update_outstanding_balance(uuid)', 'public.create_fine_record(uuid, uuid, text, numeric, text)',
+    'public.get_payment_details_error(public.fines, text, numeric, text, date)', 'public.create_payment_request(uuid, text, numeric, text, date)',
+    'public.update_payment_request(uuid, text, numeric, text, date)', 'public.cancel_payment_request(uuid)',
+    'public.update_fine_record(uuid, numeric, text)', 'public.get_facility_schedule(date)',
+    'public.book_facility(uuid, timestamptz, timestamptz, text)', 'public.update_facility_booking_time(uuid, timestamptz, timestamptz)',
+    'public.cancel_facility_booking(uuid, text)', 'public.delete_facility_booking(uuid, text)',
+    'public.check_room_name_and_location(text, integer, text)', 'public.create_facility_room(text, text, integer, text, integer, text)',
+    'public.create_maintenance_notice(uuid, timestamptz, timestamptz, text, text)', 'public.mark_my_notifications_read()',
+    'public.create_event(text, text, text, integer, timestamptz, timestamptz, text, text)',
+    'public.update_event_details(uuid, text, text, text, integer, timestamptz, timestamptz, text, text)',
+    'public.cancel_event(uuid, text)', 'public.register_for_event(uuid)', 'public.cancel_event_registrations(uuid[], text)',
+    'public.send_event_feedback(uuid, integer, text)', 'public.mark_event_attendance(uuid, text)',
+    'public.get_staff_dashboard_statistics()', 'public.check_unreturned_books_or_unpaid_fines(uuid)',
+    'public.get_or_create_library_card_code()', 'public.record_staff_clock_event()',
+    'public.check_active_borrowings_or_reservations(uuid)', 'public.archive_book_record(uuid)'
+  ] loop
+    execute format('revoke execute on function %s from public, anon', function_signature);
+    execute format('grant execute on function %s to authenticated', function_signature);
+  end loop;
+end $$;
+grant execute on function public.get_event_registration_counts() to anon, authenticated;
+-- Internal checks used inside the functions above (not callable through the API)
+revoke execute on function public.get_room_booking_error(uuid, timestamptz, timestamptz, uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.get_event_details_error(text, text, text, integer, timestamptz, timestamptz, uuid) from public, anon, authenticated;
+grant execute on function public.calculate_overdue_fine(date, timestamptz) to anon, authenticated;
+grant execute on function public.library_today() to anon, authenticated;

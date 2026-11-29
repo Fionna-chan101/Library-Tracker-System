@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fine Management · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <div class="page-header">
+      <div>
+        <h2>Fine management</h2>
+        <p>Create, edit and delete fines, confirm students' payment requests and generate the fine report.</p>
+      </div>
+      <button class="button button-primary" id="create-fine-button"><i data-lucide="file-plus-2"></i> Create fine</button>
+    </div>
+
+    <div class="tab-list" role="tablist" aria-label="Fine management sections" id="fine-management-tabs">
+      <button class="tab-button" role="tab" id="fines-tab" aria-controls="fines-panel" aria-selected="true" data-tab-key="fines">Fine &amp; payment records <span class="tab-count" id="pending-requests-count">0</span></button>
+      <button class="tab-button" role="tab" id="report-tab" aria-controls="report-panel" aria-selected="false" tabindex="-1" data-tab-key="report">Fine report</button>
+      <button class="tab-button" role="tab" id="calculator-tab" aria-controls="calculator-panel" aria-selected="false" tabindex="-1" data-tab-key="calculator">Calculator &amp; rules</button>
+    </div>
+
+    <!-- Flowchart 4.2 Staff (+ 4.3 / 4.4 actions) -->
+    <section id="fines-panel" role="tabpanel" aria-labelledby="fines-tab" class="card">
+      <div class="filter-bar">
+        <div class="search-bar"><i data-lucide="search"></i>
+          <label for="fine-search-input" class="visually-hidden">Search fines</label>
+          <input class="form-input" id="fine-search-input" type="search" placeholder="Student name or ID">
+        </div>
+        <label for="payment-status-filter" class="visually-hidden">Payment status</label>
+        <select class="form-select" id="payment-status-filter">
+          <option value="">All payment statuses</option><option value="pending">Payment pending</option><option value="unpaid">Unpaid</option><option value="paid">Paid</option><option value="waived">Waived</option>
+        </select>
+      </div>
+      <div class="table-wrapper" id="fines-container" aria-live="polite"></div>
+    </section>
+
+    <!-- Flowchart 4.5 Staff -->
+    <section id="report-panel" role="tabpanel" aria-labelledby="report-tab" hidden>
+      <div class="card no-print" style="margin-bottom:1rem">
+        <div class="cluster-between">
+          <p class="text-muted" style="margin:0">Totals of every fine and payment record in the library.</p>
+          <div class="cluster">
+            <button class="button button-primary" id="generate-report-button"><i data-lucide="file-bar-chart"></i> Generate fine report</button>
+            <button class="button button-ghost" id="print-report-button" hidden><i data-lucide="printer"></i> Print</button>
+          </div>
+        </div>
+      </div>
+      <div id="fine-report-container" aria-live="polite"></div>
+    </section>
+
+    <section id="calculator-panel" role="tabpanel" aria-labelledby="calculator-tab" hidden>
+      <div class="grid grid-two-columns">
+        <div class="card">
+          <div class="card-header"><h3><i data-lucide="calculator" style="width:18px;height:18px;vertical-align:-3px"></i> Overdue fine calculator</h3></div>
+          <form id="fine-calculator-form" class="form-grid has-two-columns">
+            <div class="form-field"><label class="form-label" for="calculator-due-date">Due date</label><input class="form-input" type="date" id="calculator-due-date" required></div>
+            <div class="form-field"><label class="form-label" for="calculator-return-date">Return date</label><input class="form-input" type="date" id="calculator-return-date" required></div>
+          </form>
+          <div id="fine-calculator-result" aria-live="polite" style="margin-top:1rem"></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>Library rules</h3></div>
+          <form id="library-policies-form" class="form-grid has-two-columns"></form>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="../../js/pages/staff/fines-management-page.js"></script>
+</body>
+</html>

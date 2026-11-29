@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Catalogue Dashboard · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <div class="page-header">
+      <div>
+        <h2>Catalogue dashboard</h2>
+        <p>Search the inventory, add new items (auto-filled by ISBN from Google Books), edit metadata and archive records.</p>
+      </div>
+      <!-- Flowchart 2.1 Staff: Select "Add New Item" -->
+      <button class="button button-primary" id="add-new-item-button"><i data-lucide="book-plus"></i> Add New Item</button>
+    </div>
+
+    <section class="card" aria-labelledby="inventory-search-heading">
+      <h3 id="inventory-search-heading" class="visually-hidden">Search inventory</h3>
+      <!-- Flowchart 2.2 Staff: Select filter and enter keywords -->
+      <form class="filter-bar" id="inventory-search-form" role="search">
+        <div class="search-bar">
+          <i data-lucide="search"></i>
+          <label for="inventory-search-input" class="visually-hidden">Keywords</label>
+          <input class="form-input" id="inventory-search-input" name="keywords" type="search" placeholder="Title, author or ISBN">
+        </div>
+        <label for="inventory-category-select" class="visually-hidden">Category filter</label>
+        <select class="form-select" id="inventory-category-select" name="category"><option value="">All categories</option></select>
+        <label for="inventory-status-select" class="visually-hidden">Status filter</label>
+        <select class="form-select" id="inventory-status-select" name="book_status">
+          <option value="active">Active titles</option><option value="archived">Archived titles</option><option value="">All titles</option>
+        </select>
+        <button class="button button-secondary" type="submit"><i data-lucide="search"></i> Search</button>
+      </form>
+    </section>
+
+    <!-- Flowchart 2.2 Staff: Display Global Inventory Report / Display "No inventory records match" -->
+    <section aria-labelledby="global-inventory-report-heading" style="margin-top:1.25rem">
+      <h2 id="global-inventory-report-heading" class="visually-hidden">Global Inventory Report</h2>
+      <div id="inventory-report-summary" class="grid grid-four-columns" style="margin-bottom:1rem"></div>
+      <div class="card"><div class="table-wrapper" id="inventory-table-container" aria-live="polite"></div></div>
+    </section>
+  </main>
+
+  <script type="module" src="../../js/pages/staff/inventory-page.js"></script>
+</body>
+</html>

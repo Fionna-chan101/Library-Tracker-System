@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Borrowings & Reservations · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <div class="page-header">
+      <div>
+        <h2>Borrowings &amp; reservations</h2>
+        <p id="borrowing-rules-text">Your borrowing history and reservations.</p>
+      </div>
+      <a class="button button-secondary" href="../shared/catalog.html"><i data-lucide="search"></i> Reserve a book</a>
+    </div>
+
+    <div class="tab-list" role="tablist" aria-label="Borrowing sections" id="borrowing-tabs">
+      <button class="tab-button" role="tab" id="history-tab" aria-controls="history-panel" aria-selected="true" data-tab-key="history">Borrowing history</button>
+      <button class="tab-button" role="tab" id="reservations-tab" aria-controls="reservations-panel" aria-selected="false" tabindex="-1" data-tab-key="reservations">My reservations <span class="tab-count" id="pending-reservations-count">0</span></button>
+    </div>
+
+    <!-- Flowchart 3.2 Student -->
+    <section id="history-panel" role="tabpanel" aria-labelledby="history-tab" class="card">
+      <div class="table-wrapper" id="borrowing-history-container" aria-live="polite"></div>
+    </section>
+
+    <!-- Flowcharts 3.3 and 3.4 Student -->
+    <section id="reservations-panel" role="tabpanel" aria-labelledby="reservations-tab" class="card" hidden>
+      <div class="table-wrapper" id="my-reservations-container" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <script type="module" src="../../js/pages/student/borrowings-and-reservations-page.js"></script>
+</body>
+</html>

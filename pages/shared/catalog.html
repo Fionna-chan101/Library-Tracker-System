@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Catalog · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <div class="page-header">
+      <div>
+        <h2>Catalogue dashboard</h2>
+        <p>Search by title, author or ISBN and see live availability and shelf locations.</p>
+      </div>
+      <!-- Flowchart 2.1 Student: Select "Request a Book" -->
+      <a class="button button-accent" id="request-book-button" href="../student/requests-and-reports.html?new=1" hidden><i data-lucide="book-plus"></i> Request a Book</a>
+    </div>
+
+    <form class="filter-bar card" id="catalog-filter-form" role="search" style="padding:0.85rem">
+      <div class="search-bar">
+        <i data-lucide="search"></i>
+        <label for="catalog-search-input" class="visually-hidden">Search the catalog</label>
+        <input class="form-input" id="catalog-search-input" type="search" placeholder="Title, author or ISBN">
+      </div>
+      <label for="category-filter-select" class="visually-hidden">Category</label>
+      <select class="form-select" id="category-filter-select"><option value="">All categories</option></select>
+      <label for="availability-filter-select" class="visually-hidden">Availability</label>
+      <select class="form-select" id="availability-filter-select">
+        <option value="">Any availability</option>
+        <option value="available">Available now</option>
+        <option value="on_loan">All copies on loan</option>
+      </select>
+      <label for="sort-order-select" class="visually-hidden">Sort by</label>
+      <select class="form-select" id="sort-order-select">
+        <option value="title">Title A–Z</option>
+        <option value="newest">Newest added</option>
+        <option value="published">Publication year</option>
+      </select>
+    </form>
+
+    <p class="text-muted" id="catalog-result-count" aria-live="polite" style="font-size:0.88rem"></p>
+    <div class="book-grid" id="catalog-book-grid"></div>
+  </main>
+
+  <script type="module" src="../../js/pages/shared/catalog-page.js"></script>
+</body>
+</html>

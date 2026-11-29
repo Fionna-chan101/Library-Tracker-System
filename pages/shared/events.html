@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Events & Workshops · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <div class="page-header">
+      <div>
+        <h2>Events &amp; workshops</h2>
+        <p>Register for library events, look up event details, cancel registrations and send feedback.</p>
+      </div>
+      <a class="button button-primary" href="../staff/event-management.html" id="manage-events-link" hidden><i data-lucide="calendar-cog"></i> Event Management</a>
+    </div>
+
+    <div class="tab-list" role="tablist" aria-label="Event sections" id="event-tabs">
+      <button class="tab-button" role="tab" id="register-tab" aria-controls="register-panel" aria-selected="true" data-tab-key="register">Register</button>
+      <button class="tab-button" role="tab" id="details-tab" aria-controls="details-panel" aria-selected="false" tabindex="-1" data-tab-key="details">Event details</button>
+      <button class="tab-button" role="tab" id="cancel-registrations-tab" aria-controls="cancel-registrations-panel" aria-selected="false" tabindex="-1" data-tab-key="cancel">My registrations</button>
+      <button class="tab-button" role="tab" id="feedback-tab" aria-controls="feedback-panel" aria-selected="false" tabindex="-1" data-tab-key="feedback">Event feedback</button>
+    </div>
+
+    <!-- 6.1 Student: Register Events & Workshops -->
+    <section id="register-panel" role="tabpanel" aria-labelledby="register-tab">
+      <div class="grid grid-three-columns" id="register-events-grid" aria-live="polite"></div>
+    </section>
+
+    <!-- 6.2 Student: View Event Details -->
+    <section id="details-panel" role="tabpanel" aria-labelledby="details-tab" hidden>
+      <section class="card" style="margin-bottom:1rem">
+        <form id="event-search-form" class="input-with-button" novalidate>
+          <label for="event-search-input" class="visually-hidden">Search events</label>
+          <input class="form-input" id="event-search-input" name="search_text" placeholder="Search by title, event ID, speaker or venue">
+          <button class="button button-primary" type="submit"><i data-lucide="search"></i> Search</button>
+        </form>
+        <div id="searched-event-container" aria-live="polite" style="margin-top:1rem"></div>
+      </section>
+      <section class="card">
+        <h3>All events</h3>
+        <div class="table-wrapper" id="events-list-container"></div>
+      </section>
+    </section>
+
+    <!-- 6.4 Student: Cancel Registrations -->
+    <section id="cancel-registrations-panel" role="tabpanel" aria-labelledby="cancel-registrations-tab" class="card" hidden>
+      <form id="cancel-registrations-form" novalidate>
+        <fieldset style="border:none;padding:0;margin:0">
+          <legend class="form-label">Select the registered events to cancel</legend>
+          <div id="registered-events-list" class="stack" style="gap:0.5rem;margin:0.5rem 0 1rem"></div>
+          <span class="form-error" data-error-for="event_ids" hidden></span>
+        </fieldset>
+        <div class="form-field"><label class="form-label" for="registration-cancel-reason">Reason for cancelling</label>
+          <textarea class="form-textarea" id="registration-cancel-reason" name="cancellation_reason" maxlength="300" placeholder="e.g. Clash with a class"></textarea>
+          <span class="form-error" data-error-for="cancellation_reason" hidden></span></div>
+        <div class="form-actions"><button class="button button-danger" type="submit" id="cancel-registrations-button">Cancel selected registrations</button></div>
+      </form>
+    </section>
+
+    <!-- 6.3 Student: Event Feedback -->
+    <section id="feedback-panel" role="tabpanel" aria-labelledby="feedback-tab" class="card" hidden>
+      <form id="event-feedback-form" class="form-grid" novalidate>
+        <div class="form-field"><label class="form-label" for="feedback-event-select">Event you registered for or took part in</label>
+          <select class="form-select" id="feedback-event-select" name="event_id"></select>
+          <span class="form-error" data-error-for="event_id" hidden></span></div>
+        <fieldset class="form-field" style="border:none;padding:0;margin:0">
+          <legend class="form-label">Your rating</legend>
+          <div class="star-rating">
+            <input type="radio" name="feedback_rating" id="rating-5" value="5"><label for="rating-5" title="5 stars"><span aria-hidden="true">★</span><span class="visually-hidden">5 stars</span></label>
+            <input type="radio" name="feedback_rating" id="rating-4" value="4"><label for="rating-4" title="4 stars"><span aria-hidden="true">★</span><span class="visually-hidden">4 stars</span></label>
+            <input type="radio" name="feedback_rating" id="rating-3" value="3"><label for="rating-3" title="3 stars"><span aria-hidden="true">★</span><span class="visually-hidden">3 stars</span></label>
+            <input type="radio" name="feedback_rating" id="rating-2" value="2"><label for="rating-2" title="2 stars"><span aria-hidden="true">★</span><span class="visually-hidden">2 stars</span></label>
+            <input type="radio" name="feedback_rating" id="rating-1" value="1"><label for="rating-1" title="1 star"><span aria-hidden="true">★</span><span class="visually-hidden">1 star</span></label>
+          </div>
+          <span class="form-error" data-error-for="feedback_rating" hidden></span>
+        </fieldset>
+        <div class="form-field"><label class="form-label" for="feedback-comment-input">Your feedback</label>
+          <textarea class="form-textarea" id="feedback-comment-input" name="feedback_comment" maxlength="1000" placeholder="What did you like? What could be better?"></textarea>
+          <span class="form-error" data-error-for="feedback_comment" hidden></span></div>
+        <div id="feedback-message" aria-live="assertive"></div>
+        <div class="form-actions"><button class="button button-primary" type="submit" id="send-feedback-button"><i data-lucide="send"></i> Send feedback</button></div>
+      </form>
+    </section>
+  </main>
+
+  <script type="module" src="../../js/pages/shared/events-page.js"></script>
+</body>
+</html>

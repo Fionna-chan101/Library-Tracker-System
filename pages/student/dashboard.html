@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Student Dashboard · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <section class="welcome-banner" aria-labelledby="welcome-heading">
+      <div>
+        <h1 id="welcome-heading">Hello!</h1>
+        <p id="welcome-summary">Here's what's happening with your library account.</p>
+      </div>
+      <a class="button button-accent" href="../shared/library-card.html"><i data-lucide="qr-code"></i> Show library card</a>
+    </section>
+
+    <section aria-label="Account summary" class="grid grid-four-columns" id="student-statistics-grid" style="margin-bottom:1.25rem"></section>
+
+    <section aria-labelledby="quick-actions-heading" style="margin-bottom:1.25rem">
+      <h2 id="quick-actions-heading" class="visually-hidden">Quick actions</h2>
+      <div class="quick-action-grid">
+        <a class="quick-action" href="../shared/catalog.html"><i data-lucide="search"></i> Search catalog</a>
+        <a class="quick-action" href="../shared/facility-map.html"><i data-lucide="map"></i> Book a study room</a>
+        <a class="quick-action" href="../shared/events.html"><i data-lucide="calendar-plus"></i> Join an event</a>
+        <a class="quick-action" href="fines-and-payments.html"><i data-lucide="wallet"></i> Pay fines</a>
+      </div>
+    </section>
+
+    <div class="grid-sidebar-layout">
+      <section class="card" aria-labelledby="current-borrowings-heading">
+        <div class="card-header">
+          <h2 id="current-borrowings-heading">Current borrowings</h2>
+          <a href="borrowings-and-reservations.html" class="button button-ghost button-small">View all</a>
+        </div>
+        <div id="current-borrowings-list"></div>
+      </section>
+
+      <div class="stack">
+        <section class="card" aria-labelledby="notifications-heading">
+          <div class="card-header"><h2 id="notifications-heading">Notifications</h2><button class="button button-ghost button-small" id="mark-notifications-read-button" hidden>Mark library messages as read</button></div>
+          <ul class="item-list" id="notifications-list" aria-live="polite"></ul>
+        </section>
+        <section class="card" aria-labelledby="upcoming-heading">
+          <div class="card-header"><h2 id="upcoming-heading">Coming up</h2></div>
+          <ul class="item-list" id="upcoming-schedule-list"></ul>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="../../js/pages/student/student-dashboard-page.js"></script>
+</body>
+</html>

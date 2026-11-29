@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User Management · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <div class="page-header">
+      <div>
+        <h2>User management</h2>
+        <p>Add, view, edit and delete accounts, or scan a library card at the desk.</p>
+      </div>
+      <!-- Flowchart 1.1 Staff: Select Add New User -->
+      <button class="button button-primary" id="add-new-user-button"><i data-lucide="user-plus"></i> Add New User</button>
+    </div>
+
+    <div class="tab-list" role="tablist" aria-label="User management sections" id="user-management-tabs">
+      <button class="tab-button" role="tab" id="users-tab" aria-controls="users-panel" aria-selected="true" data-tab-key="users">All users</button>
+      <button class="tab-button" role="tab" id="view-profile-tab" aria-controls="view-profile-panel" aria-selected="false" tabindex="-1" data-tab-key="view">View User Profile</button>
+      <button class="tab-button" role="tab" id="scan-tab" aria-controls="scan-panel" aria-selected="false" tabindex="-1" data-tab-key="scan">Desk scan (QR)</button>
+    </div>
+
+    <section id="users-panel" role="tabpanel" aria-labelledby="users-tab" class="card">
+      <div class="filter-bar">
+        <label for="role-filter-select" class="visually-hidden">Filter by role</label>
+        <select class="form-select" id="role-filter-select">
+          <option value="">All roles</option><option value="student">Students</option><option value="staff">Staff</option>
+        </select>
+        <label for="status-filter-select" class="visually-hidden">Filter by status</label>
+        <select class="form-select" id="status-filter-select">
+          <option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option><option value="archived">Archived</option>
+        </select>
+      </div>
+      <div class="table-wrapper" id="users-table-container" aria-live="polite"></div>
+    </section>
+
+    <!-- Flowchart 1.2 Staff: View User Profile -->
+    <section id="view-profile-panel" role="tabpanel" aria-labelledby="view-profile-tab" hidden>
+      <div class="grid-sidebar-layout">
+        <div class="card" id="view-profile-result" aria-live="polite">
+          <div class="empty-state"><div class="empty-state-icon"><i data-lucide="user-search"></i></div><h3>Search for a user</h3><p>Enter a User ID, name or email.</p></div>
+        </div>
+        <div class="card">
+          <form id="view-profile-search-form" class="form-field" role="search">
+            <label class="form-label" for="view-profile-search-input">Enter User ID or Search Details</label>
+            <div class="input-with-button">
+              <input class="form-input" id="view-profile-search-input" name="search_details" placeholder="S2026001, name or email" autocomplete="off" required>
+              <button class="button button-primary" type="submit"><i data-lucide="search"></i> Search</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- Flowchart 1.5 (staff side): Staff Scans QR Code? -->
+    <section id="scan-panel" role="tabpanel" aria-labelledby="scan-tab" hidden>
+      <div class="grid grid-two-columns">
+        <div class="card">
+          <div class="card-header"><h3>Scan library card</h3></div>
+          <div id="qr-scanner-area" class="qr-scanner-area" aria-label="Camera preview"></div>
+          <div class="cluster" style="margin-top:0.75rem">
+            <button type="button" class="button button-primary" id="start-camera-button"><i data-lucide="camera"></i> Start camera</button>
+            <button type="button" class="button button-secondary" id="stop-camera-button" hidden><i data-lucide="camera-off"></i> Stop</button>
+          </div>
+          <hr class="divider">
+          <form id="manual-lookup-form" class="form-field">
+            <label class="form-label" for="manual-identifier-input">Or type a Student / Staff ID</label>
+            <div class="input-with-button">
+              <input class="form-input" id="manual-identifier-input" placeholder="S2026001" autocapitalize="characters">
+              <button class="button button-secondary" type="submit">Look up</button>
+            </div>
+          </form>
+        </div>
+        <div class="card" id="scanned-user-panel" aria-live="polite">
+          <div class="empty-state"><div class="empty-state-icon"><i data-lucide="scan-line"></i></div><h3>No card scanned yet</h3><p>The account details for checkout will appear here.</p></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="../../js/pages/staff/user-management-page.js"></script>
+</body>
+</html>
