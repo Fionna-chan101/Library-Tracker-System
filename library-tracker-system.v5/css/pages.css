@@ -1,0 +1,215 @@
+/* =========================================================
+   pages.css — styles that belong to specific pages
+   ========================================================= */
+
+/* ---------- Landing page ---------- */
+.landing-header {
+  position: sticky; top: 0; z-index: 50; background: rgba(241, 245, 243, 0.92); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--color-border);
+}
+.landing-header-inner, .landing-section-inner { max-width: 1160px; margin: 0 auto; padding: 0 1.25rem; }
+.landing-header-inner { height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.brand-link { display: flex; align-items: center; gap: 0.6rem; text-decoration: none; color: var(--color-ink); font-weight: 700; }
+.brand-link img { width: 40px; height: 40px; object-fit: contain; }
+.brand-link span { line-height: 1.15; }
+.brand-link small { display: block; font-weight: 500; color: var(--color-text-muted); font-size: 0.72rem; }
+.landing-navigation { display: none; gap: 1.5rem; }
+.landing-navigation a { color: var(--color-text); text-decoration: none; font-weight: 500; font-size: 0.92rem; }
+.landing-navigation a:hover { color: var(--color-primary); }
+@media (min-width: 860px) { .landing-navigation { display: flex; } }
+
+.hero-section { padding: 3rem 0 3.5rem; }
+.hero-grid { display: grid; gap: 2rem; align-items: center; }
+.hero-eyebrow { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.3rem 0.75rem; border-radius: 999px; background: var(--color-accent); color: var(--color-ink); font-weight: 600; font-size: 0.8rem; margin-bottom: 1rem; }
+.hero-title { font-size: clamp(2rem, 1.4rem + 3vw, 3.25rem); line-height: 1.1; letter-spacing: -0.02em; margin-bottom: 1rem; }
+.hero-title span { color: var(--color-primary); }
+.hero-description { font-size: 1.05rem; color: var(--color-text-muted); max-width: 34rem; margin-bottom: 1.75rem; }
+.hero-illustration { background: var(--color-surface); border-radius: 28px; padding: 2rem; box-shadow: var(--shadow-medium); }
+.hero-search { display: flex; gap: 0.5rem; max-width: 34rem; margin-bottom: 1rem; }
+@media (min-width: 860px) { .hero-grid { grid-template-columns: 1.1fr 0.9fr; } .hero-section { padding: 4.5rem 0 5rem; } }
+
+.landing-section { padding: 3.5rem 0; }
+.landing-section.is-white { background: var(--color-surface); }
+.section-heading { text-align: center; max-width: 40rem; margin: 0 auto 2.25rem; }
+.section-heading p { color: var(--color-text-muted); }
+.module-card { display: flex; flex-direction: column; gap: 0.6rem; }
+.module-card .statistic-icon { margin-bottom: 0.25rem; }
+.module-card h3 { margin: 0; }
+.module-card p { margin: 0; color: var(--color-text-muted); font-size: 0.92rem; }
+.landing-footer { background: var(--color-ink); color: #cfdbd8; padding: 2rem 0; font-size: 0.88rem; }
+.landing-footer a { color: var(--color-accent); }
+
+/* ---------- Authentication pages ---------- */
+.authentication-page { min-height: 100vh; display: grid; background: var(--color-background); }
+.authentication-visual {
+  display: none; background: linear-gradient(160deg, #f6e6cf 0%, var(--color-accent-tint) 55%, var(--color-background) 100%);
+  padding: 3rem; flex-direction: column; justify-content: space-between;
+}
+.authentication-visual > img { max-width: 420px; width: 100%; margin: 2rem auto; }
+.authentication-visual blockquote { margin: 0; font-size: 1.15rem; font-weight: 600; color: var(--color-ink); max-width: 26rem; }
+.authentication-visual blockquote small { display: block; margin-top: 0.5rem; font-weight: 500; }
+.authentication-panel { display: flex; flex-direction: column; justify-content: center; padding: 2rem 1.25rem; }
+.authentication-card { width: 100%; max-width: 440px; margin: 0 auto; }
+.authentication-card .brand-link { margin-bottom: 1.75rem; }
+.authentication-mobile-illustration { width: 150px; margin: 0 auto 1rem; }
+.authentication-card h1 { margin-bottom: 0.25rem; }
+.authentication-card .authentication-subtitle { color: var(--color-text-muted); margin-bottom: 1.5rem; }
+.authentication-links { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-size: 0.9rem; margin-top: 1.25rem; }
+.authentication-form { display: flex; flex-direction: column; gap: 1rem; }
+.authentication-form.is-wide { max-width: 640px; }
+@media (min-width: 960px) {
+  .authentication-page { grid-template-columns: 1fr 1fr; }
+  .authentication-visual { display: flex; }
+  .authentication-mobile-illustration { display: none; }
+  .authentication-panel { padding: 3rem; }
+}
+
+/* ---------- Dashboard ---------- */
+.welcome-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
+  background: var(--color-ink); color: #fff; border-radius: var(--radius-large); padding: 1.5rem; margin-bottom: 1.25rem;
+  position: relative; overflow: hidden;
+}
+.welcome-banner h1 { color: #fff; margin-bottom: 0.25rem; }
+.welcome-banner p { color: #cfdcd9; margin: 0; }
+.welcome-banner::after { content: ''; position: absolute; right: -60px; top: -60px; width: 220px; height: 220px; border-radius: 50%; background: rgba(244, 215, 178, 0.12); }
+.welcome-banner .button { position: relative; z-index: 1; }
+.quick-action-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.75rem; }
+@media (min-width: 640px) { .quick-action-grid { grid-template-columns: repeat(4, 1fr); } }
+.quick-action {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; padding: 1rem;
+  background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-medium);
+  text-decoration: none; color: var(--color-ink); font-weight: 600; font-size: 0.9rem;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+.quick-action:hover { border-color: var(--color-primary-soft); background: var(--color-primary-tint); color: var(--color-ink); }
+.quick-action svg { width: 22px; height: 22px; color: var(--color-primary); }
+
+/* ---------- Digital library card ---------- */
+.library-card {
+  max-width: 420px; margin: 0 auto; border-radius: 22px; overflow: hidden; box-shadow: var(--shadow-large);
+  background: linear-gradient(150deg, var(--color-ink) 0%, var(--color-primary) 100%); color: #fff;
+}
+.library-card-top { padding: 1.25rem 1.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.library-card-top img { width: 42px; height: 42px; object-fit: contain; background: var(--color-background); border-radius: 10px; padding: 4px; }
+.library-card-top strong { font-size: 0.95rem; }
+.library-card-top small { display: block; color: var(--color-accent); font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.library-card-body { background: var(--color-surface); color: var(--color-text); padding: 1.5rem; text-align: center; border-radius: 22px 22px 0 0; }
+.library-card-qr { display: inline-block; padding: 12px; background: #fff; border-radius: 14px; border: 1px solid var(--color-border); }
+.library-card-qr img, .library-card-qr canvas { width: 220px !important; height: 220px !important; }
+.library-card-name { font-size: 1.2rem; font-weight: 700; color: var(--color-ink); margin: 1rem 0 0.1rem; }
+.library-card-identifier { font-size: 1.05rem; letter-spacing: 0.12em; font-weight: 700; color: var(--color-primary); }
+.library-card-refresh { margin-top: 0.75rem; font-size: 0.8rem; color: var(--color-text-muted); display: flex; align-items: center; justify-content: center; gap: 0.4rem; }
+.refresh-progress { width: 120px; height: 4px; background: var(--color-primary-tint); border-radius: 999px; overflow: hidden; }
+.refresh-progress span { display: block; height: 100%; background: var(--color-primary); transition: width 1s linear; }
+
+/* ---------- QR scanner ---------- */
+.qr-scanner-area { width: 100%; max-width: 420px; margin: 0 auto; border-radius: var(--radius-medium); overflow: hidden; background: #0f1718; min-height: 240px; }
+.qr-scanner-area video { width: 100% !important; }
+
+/* ---------- Facility floor map ---------- */
+.floor-map {
+  position: relative; width: 100%; aspect-ratio: 5 / 3.4;   /* the map scales with the screen width (no fixed minimum) */
+  background:
+    linear-gradient(var(--color-border) 1px, transparent 1px) 0 0 / 5% 7.5%,
+    linear-gradient(90deg, var(--color-border) 1px, transparent 1px) 0 0 / 5% 7.5%,
+    #fbfcfb;
+  border: 2px solid var(--color-ink); border-radius: var(--radius-medium); overflow: hidden;
+}
+/* A minimum height is only used on wider screens. On phones, "min-height: 300px" together with
+   aspect-ratio forced the map to be at least 441px wide, which pushed the whole page wider than the screen. */
+@media (min-width: 640px) { .floor-map { min-height: 300px; } }
+.floor-map-zone {
+  position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  border-radius: 8px; padding: 0.25rem; font-size: clamp(0.58rem, 0.45rem + 0.45vw, 0.82rem); line-height: 1.2;
+  border: 2px solid transparent;
+}
+.floor-map-zone small { font-size: 0.85em; opacity: 0.85; }
+.floor-map-zone.is-static { background: #e7ecea; color: var(--color-text-muted); border: 1px dashed #b5c4c0; font-weight: 600; }
+.floor-map-zone.is-shelf { background: repeating-linear-gradient(90deg, #dfe7e4 0 10px, #ccd8d4 10px 12px); color: var(--color-ink); }
+button.floor-map-zone { font: inherit; font-size: clamp(0.58rem, 0.45rem + 0.45vw, 0.82rem); font-weight: 700; cursor: pointer; transition: transform var(--transition-fast), box-shadow var(--transition-fast); }
+.floor-map-zone.is-available { background: var(--color-success-background); color: #1d5c4e; border-color: #7fbcaa; }
+.floor-map-zone.is-partly-booked { background: var(--color-warning-background); color: var(--color-warning); border-color: #e2b766; }
+.floor-map-zone.is-fully-booked, .floor-map-zone.is-unavailable { background: var(--color-danger-background); color: var(--color-danger); border-color: #e7a19b; }
+.floor-map-zone.is-not-bookable { background: var(--color-primary-tint); color: var(--color-primary); border-color: var(--color-primary-soft); }
+button.floor-map-zone:hover { transform: scale(1.02); box-shadow: var(--shadow-medium); z-index: 2; }
+button.floor-map-zone[aria-pressed='true'] { border-color: var(--color-ink); box-shadow: 0 0 0 3px var(--color-accent); z-index: 3; }
+.map-legend { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; font-size: 0.8rem; color: var(--color-text-muted); margin-top: 0.75rem; }
+.map-legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+.map-legend i { width: 14px; height: 14px; border-radius: 4px; display: inline-block; border: 2px solid; }
+.legend-available { background: var(--color-success-background); border-color: #7fbcaa !important; }
+.legend-partly { background: var(--color-warning-background); border-color: #e2b766 !important; }
+.legend-unavailable { background: var(--color-danger-background); border-color: #e7a19b !important; }
+.legend-not-bookable { background: var(--color-primary-tint); border-color: var(--color-primary-soft) !important; }
+
+/* Time slot picker */
+.time-slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 0.5rem; }
+.time-slot {
+  min-height: 44px; border-radius: var(--radius-small); border: 1px solid var(--color-border);
+  background: var(--color-surface); font: inherit; font-size: 0.85rem; font-weight: 600; color: var(--color-ink); cursor: pointer;
+}
+.time-slot:hover:not(:disabled) { border-color: var(--color-primary); background: var(--color-primary-tint); }
+.time-slot[aria-pressed='true'] { background: var(--color-ink); color: #fff; border-color: var(--color-ink); }
+.time-slot:disabled { background: #f1f3f3; color: #9aa6a8; cursor: not-allowed; text-decoration: line-through; }
+.time-slot.is-mine:disabled { background: var(--color-accent-tint); color: #8a5a00; text-decoration: none; }
+
+/* ---------- Event cards ---------- */
+.event-card { display: flex; flex-direction: column; gap: 0.75rem; }
+.event-date-block { width: 58px; flex-shrink: 0; text-align: center; border-radius: 12px; background: var(--color-accent); color: var(--color-ink); padding: 0.45rem 0; }
+.event-date-block strong { display: block; font-size: 1.35rem; line-height: 1.1; }
+.event-date-block small { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-ink); }
+.capacity-bar { height: 6px; border-radius: 999px; background: var(--color-primary-tint); overflow: hidden; }
+.capacity-bar span { display: block; height: 100%; background: var(--color-primary); }
+
+/* ---------- Receipt ---------- */
+.payment-receipt { border: 1px dashed var(--color-primary-soft); border-radius: var(--radius-medium); padding: 1.25rem; background: #fbfcfb; }
+.payment-receipt h3 { text-align: center; }
+.payment-method-options { display: grid; gap: 0.5rem; }
+.payment-method-option { display: flex; align-items: center; gap: 0.75rem; padding: 0.8rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-small); cursor: pointer; }
+.payment-method-option:has(input:checked) { border-color: var(--color-primary); background: var(--color-primary-tint); }
+.payment-method-option svg { width: 20px; height: 20px; color: var(--color-primary); }
+
+/* ---------- Book detail ---------- */
+.book-detail { display: grid; gap: 1.25rem; grid-template-columns: 1fr; }
+.book-detail .book-cover { max-width: 180px; border-radius: var(--radius-medium); margin: 0 auto; width: 100%; }
+@media (min-width: 640px) { .book-detail { grid-template-columns: 160px 1fr; } }
+
+@media print {
+  .application-sidebar, .application-topbar, .no-print, .toast-region { display: none !important; }
+  .application-main { margin: 0 !important; }
+  body { background: #fff; }
+}
+
+/* Print only the payment receipt */
+@media print {
+  body.is-printing-receipt > *:not(.modal-backdrop) { display: none !important; }
+  body.is-printing-receipt .modal-backdrop { position: static; background: none; display: block; }
+  body.is-printing-receipt .modal-dialog { box-shadow: none; max-height: none; }
+  body.is-printing-receipt .modal-header, body.is-printing-receipt .modal-footer, body.is-printing-receipt .notice { display: none !important; }
+}
+
+/* ---------- M5 timeslot table (rooms × hours) ---------- */
+.timeslot-table { border-collapse: separate; border-spacing: 3px; font-size: 0.8rem; min-width: 640px; }
+.timeslot-table th { font-weight: 600; color: var(--color-text-muted); text-align: center; padding: 0.2rem; white-space: nowrap; }
+.timeslot-table th[scope='row'] { text-align: left; color: var(--color-ink); min-width: 9rem; }
+.timeslot-cell { width: 2.4rem; height: 1.9rem; border-radius: 6px; text-align: center; font-size: 0.7rem; }
+.timeslot-cell.is-free { background: var(--color-success-background); }
+.timeslot-cell.is-booked { background: var(--color-danger-background); }
+.timeslot-cell.is-mine { background: var(--color-accent-tint); }
+.timeslot-cell.is-maintenance { background: repeating-linear-gradient(45deg, #f6e3c3 0 6px, #efd2a2 6px 12px); }
+.timeslot-cell.is-past { background: #eef1f1; }
+.timeslot-row.is-selected th[scope='row'] { color: var(--color-primary); text-decoration: underline; }
+.legend-mine { background: var(--color-accent-tint); }
+.legend-maintenance { background: #efd2a2; }
+.legend-past { background: #eef1f1; }
+
+/* ---------- Global Inventory Report charts ---------- */
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 1.25rem; }
+.chart-figure { margin: 0; min-width: 0; }
+.chart-figure.is-wide { grid-column: 1 / -1; }
+.chart-figure figcaption { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-weight: 600; font-size: 0.9rem; margin-bottom: 0.5rem; }
+.chart-box { position: relative; height: 280px; }
+.chart-box.is-tall { height: 380px; }
+@media (max-width: 600px) { .chart-box { height: 240px; } .chart-box.is-tall { height: 340px; } }
+/* Phones: room boxes on the map are small, so show only the room name (the location is in the timeslot list below) */
+@media (max-width: 639px) { .floor-map-zone small { display: none; } }
