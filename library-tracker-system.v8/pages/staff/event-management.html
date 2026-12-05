@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Event Management · Library Tracker System</title>
+  <link rel="icon" href="../../assets/images/library-logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../../css/base.css">
+  <link rel="stylesheet" href="../../css/layout.css">
+  <link rel="stylesheet" href="../../css/components.css">
+  <link rel="stylesheet" href="../../css/pages.css">
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+</head>
+<body>
+  <!-- The sidebar and top bar are added by components/application-shell.js after the role check -->
+  <main id="main-content" class="page-content" hidden>
+    <div class="page-header">
+      <div>
+        <h2>Events &amp; workshops</h2>
+        <p>Host events, view registrations and feedback, edit event details and cancel events.</p>
+      </div>
+      <button class="button button-primary" id="host-event-button"><i data-lucide="calendar-plus"></i> Host event</button>
+    </div>
+
+    <div class="tab-list" role="tablist" aria-label="Sections" id="module-tabs">
+      <button class="tab-button" role="tab" id="main-tab" aria-controls="main-panel" aria-selected="true" data-tab-key="main">Events</button>
+      <button class="tab-button" role="tab" id="module-history-tab" aria-controls="module-history-panel" aria-selected="false" tabindex="-1" data-tab-key="module-history"><i data-lucide="history"></i> History</button>
+    </div>
+
+    <section id="main-panel" role="tabpanel" aria-labelledby="main-tab">
+    <!-- 6.2 Staff: View Event Details (events list & registrations records) -->
+    <section class="card" style="margin-bottom:1rem">
+      <form id="staff-event-search-form" class="input-with-button" novalidate>
+        <label for="staff-event-search-input" class="visually-hidden">Search events</label>
+        <input class="form-input" id="staff-event-search-input" name="search_text" placeholder="Search by title, event ID, speaker or venue">
+        <button class="button button-primary" type="submit"><i data-lucide="search"></i> Search</button>
+      </form>
+      <div id="staff-searched-event-container" aria-live="polite" style="margin-top:1rem"></div>
+    </section>
+
+    <section class="card">
+      <div class="filter-bar">
+        <h3 style="margin:0">Events list &amp; registrations</h3>
+        <label for="event-time-filter" class="visually-hidden">Which events</label>
+        <select class="form-select" id="event-time-filter">
+          <option value="upcoming">Upcoming</option><option value="past">Past</option><option value="all">All</option>
+        </select>
+      </div>
+      <div class="table-wrapper" id="staff-events-container" aria-live="polite"></div>
+    </section>
+    </section>
+
+    <!-- History tab: past activity of this module, read live from Supabase (js/core/history-view.js) -->
+    <section id="module-history-panel" role="tabpanel" aria-labelledby="module-history-tab" hidden>
+      <div class="card">
+        <div class="card-header"><h2 id="module-history-heading">History</h2></div>
+        <p class="text-muted" style="margin-top:0">Events that were held or cancelled, and every student’s attended, missed or cancelled registration.</p>
+        <div id="module-history-container"></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="../../js/pages/staff/event-management-page.js"></script>
+</body>
+</html>
